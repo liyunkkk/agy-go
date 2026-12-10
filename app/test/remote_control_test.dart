@@ -746,7 +746,7 @@ void main() {
       expect(find.text('重新授权 / 切换账号'), findsOneWidget);
     });
 
-    testWidgets('KeepAliveScreen displays Shizuku deep keep-alive section', (tester) async {
+    testWidgets('KeepAliveScreen displays Root / Shizuku deep keep-alive section', (tester) async {
       await tester.pumpWidget(
         ProviderScope(
           child: MaterialApp(
@@ -757,7 +757,7 @@ void main() {
       );
       await tester.pumpAndSettle();
 
-      expect(find.text('Shizuku 深度保活（推荐）'), findsOneWidget);
+      expect(find.text('Root / Shizuku 深度保活（推荐）'), findsOneWidget);
     });
   });
 }
