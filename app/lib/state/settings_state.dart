@@ -71,43 +71,37 @@ enum LocalAuthMode {
       raw == 'gemini_api_key' ? LocalAuthMode.geminiApiKey : LocalAuthMode.oauth;
 }
 
-/// On-device Android execution mode: Native Bionic, PRoot Ubuntu, or Droidspaces Linux container.
+/// On-device Android execution mode: Droidspaces native Linux container (default) or Native Bionic fallback.
 enum LocalRuntimeMode {
-  nativeBionic,
-  proot,
-  droidspaces;
+  droidspaces,
+  nativeBionic;
 
   String get wireValue => switch (this) {
-    LocalRuntimeMode.nativeBionic => 'native_bionic',
-    LocalRuntimeMode.proot => 'proot',
     LocalRuntimeMode.droidspaces => 'droidspaces',
+    LocalRuntimeMode.nativeBionic => 'native_bionic',
   };
 
   String get label => switch (this) {
-    LocalRuntimeMode.nativeBionic => '原生运行',
-    LocalRuntimeMode.proot => 'PRoot Ubuntu',
     LocalRuntimeMode.droidspaces => 'Droidspaces 容器',
+    LocalRuntimeMode.nativeBionic => '原生 Bionic',
   };
 
   String get shortLabel => switch (this) {
-    LocalRuntimeMode.nativeBionic => '原生 Bionic',
-    LocalRuntimeMode.proot => 'PRoot Linux',
     LocalRuntimeMode.droidspaces => 'Droidspaces',
+    LocalRuntimeMode.nativeBionic => '原生 Bionic',
   };
 
   String get description => switch (this) {
-    LocalRuntimeMode.nativeBionic =>
-      'Android 原生 Bionic 直跑官方 agy，启动最快、最省电、路径直通',
-    LocalRuntimeMode.proot =>
-      'Ubuntu 24.04 容器，自带 GNU bash 与 apt，可安装 git/python3/node/npx',
     LocalRuntimeMode.droidspaces =>
       '复用本机 Root Droidspaces 原生 Linux 容器，零 PRoot 损耗、免重复环境',
+    LocalRuntimeMode.nativeBionic =>
+      'Android 原生 Bionic 免 Root 极简备用模式，启动最快、最省电',
   };
 
   static LocalRuntimeMode parse(String? raw) => switch (raw?.trim().toLowerCase()) {
-    'proot' => LocalRuntimeMode.proot,
-    'droidspaces' => LocalRuntimeMode.droidspaces,
-    _ => LocalRuntimeMode.nativeBionic,
+    'native_bionic' || 'native' => LocalRuntimeMode.nativeBionic,
+    'droidspaces' || 'proot' => LocalRuntimeMode.droidspaces,
+    _ => LocalRuntimeMode.droidspaces,
   };
 }
 
@@ -246,13 +240,13 @@ class AppSettings {
     this.apiKey = '',
     this.customBaseUrl = '',
     this.autoStartLocalEngine = true,
-    this.localRuntimeMode = LocalRuntimeMode.nativeBionic,
+    this.localRuntimeMode = LocalRuntimeMode.droidspaces,
     this.runtimeModeChosen = false,
     this.droidspacesContainer = 'ubuntu',
     this.droidspacesUser = '',
     this.droidspacesBinPath = '/data/local/Droidspaces/bin/droidspaces',
     this.droidspacesAgyPath = '/usr/local/bin/agy',
-    this.droidspacesWorkdir = '/root/workspace',
+    this.droidspacesWorkdir = '/storage/emulated/0/Download/agy-worker',
     this.phoneStorage = false,
     this.agentMode = AgyAgentMode.standard,
     this.toolPermission = AgyToolPermission.requestReview,
@@ -536,7 +530,8 @@ class SettingsController extends Notifier<AppSettings> {
         droidspacesAgyPath:
             prefs.getString(_kDsAgyPath) ?? '/usr/local/bin/agy',
         droidspacesWorkdir:
-            prefs.getString(_kDsWorkdir) ?? '/root/workspace',
+            prefs.getString(_kDsWorkdir) ??
+            '/storage/emulated/0/Download/agy-worker',
         phoneStorage: prefs.getBool(_kPhoneStorage) ?? false,
         agentMode: AgyAgentMode.parse(prefs.getString(_kAgentMode)),
         toolPermission: toolPermission,
@@ -702,7 +697,7 @@ class SettingsController extends Notifier<AppSettings> {
         ? '/usr/local/bin/agy'
         : (agyPath ?? state.droidspacesAgyPath).trim();
     final nextWorkdir = (workdir ?? state.droidspacesWorkdir).trim().isEmpty
-        ? '/root/workspace'
+        ? '/storage/emulated/0/Download/agy-worker'
         : (workdir ?? state.droidspacesWorkdir).trim();
     state = state.copyWith(
       droidspacesContainer: nextContainer,

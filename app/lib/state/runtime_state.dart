@@ -270,9 +270,8 @@ class LocalRuntimeController extends Notifier<LocalRuntimeState> {
     final status = await channel.getStatus();
     if (!ref.mounted) return;
     state = state.copyWith(storage: storage, status: status);
-    // In PRoot mode bind mounts are fixed at launch; restart so new mounts apply immediately.
     if (status.phase == RuntimePhase.running &&
-        status.executionMode == 'proot') {
+        status.executionMode == 'droidspaces') {
       await stop();
       await start();
     }
@@ -367,7 +366,7 @@ class LocalRuntimeController extends Notifier<LocalRuntimeState> {
 
   Future<void> setPreferProot(bool enabled) async {
     await switchRuntimeMode(
-      enabled ? LocalRuntimeMode.proot : LocalRuntimeMode.nativeBionic,
+      enabled ? LocalRuntimeMode.droidspaces : LocalRuntimeMode.nativeBionic,
       autoInstall: false,
       autoStartIfInstalled: true,
     );

@@ -69,7 +69,7 @@ class PhoneApprovalCard extends StatelessWidget {
                   ),
                 ),
                 Text(
-                  prompt.tool,
+                  localizePhoneToolName(prompt.tool),
                   style: AppType.monoLabel(color: dsh.textTertiary),
                 ),
               ],
@@ -127,6 +127,25 @@ class PhoneApprovalCard extends StatelessWidget {
   }
 }
 
+String localizePhoneToolName(String raw) => switch (raw.trim()) {
+  'phone_get_screen' => '读取屏幕',
+  'phone_screenshot' => '截取屏幕',
+  'phone_tap' => '点击屏幕',
+  'phone_double_tap' => '双击屏幕',
+  'phone_long_press' => '长按屏幕',
+  'phone_swipe' => '滑动屏幕',
+  'phone_input_text' => '输入文本',
+  'phone_clear_text' => '清空文本',
+  'phone_press_key' => '系统按键',
+  'phone_launch_app' => '启动应用',
+  'phone_list_apps' => '应用列表',
+  'phone_list_displays' => '屏幕列表',
+  'phone_create_display' => '创建虚拟屏',
+  'phone_release_display' => '销毁虚拟屏',
+  'phone_shell' => '宿主机终端',
+  _ => raw,
+};
+
 class PhoneControlScreen extends ConsumerWidget {
   const PhoneControlScreen({super.key});
 
@@ -149,6 +168,10 @@ class PhoneControlScreen extends ConsumerWidget {
     } else if (fullyReady) {
       overviewTitle = '手机操控已就绪（${phone.activeBackendLabel}）';
     } else if (phone.enabled &&
+        phone.backendMode == PhoneBackendMode.root &&
+        !phone.rootAvailable) {
+      overviewTitle = '还差一步：在 KernelSU / Magisk 授予 Root 权限';
+    } else if (phone.enabled &&
         phone.backendMode == PhoneBackendMode.shizuku &&
         !phone.shizukuReady) {
       overviewTitle = phone.shizukuRunning
@@ -167,7 +190,7 @@ class PhoneControlScreen extends ConsumerWidget {
     final String overviewSubtitle;
     if (phone.mcpUrl != null) {
       final clientPart = phone.mcpClientConnected
-          ? 'agy 已接入 · 14 个工具'
+          ? 'agy 已接入 · 15 个工具'
           : (runtime.isRunning
                 ? '已写入 mcp_config.json · 等待新会话或重载引擎接入'
                 : '已写入 mcp_config.json');
@@ -189,14 +212,20 @@ class PhoneControlScreen extends ConsumerWidget {
       shizukuStatusLabel = '未安装';
     }
 
+    final String rootStatusLabel = phone.rootServiceConnected
+        ? '已连接（UID 0）'
+        : phone.rootAvailable
+        ? '已授权（UID 0）'
+        : '未授权';
+
     final String footerText =
-        '当前引擎：${phone.activeBackendLabel} · Shizuku：$shizukuStatusLabel · 无障碍：${phone.accessibilityConnected ? "已连接" : "未开启"}';
+        '当前引擎：${phone.activeBackendLabel} · Root：$rootStatusLabel · 无障碍：${phone.accessibilityConnected ? "已连接" : "未开启"}';
 
     final selfCheck = phone.lastSelfCheck;
 
     return AppPage.list(
       title: '手机操控',
-      subtitle: const Text('Shizuku 特权引擎（Ruto 虚拟屏方案）+ 无障碍双模，通过 MCP 让 agy 安全操控手机'),
+      subtitle: const Text('Root 特权引擎直连（免 Shizuku · 支持虚拟屏）+ 无障碍自动恢复'),
       actions: [
         GlassIconButton(
           icon: AppIcons.refresh,
@@ -258,9 +287,10 @@ class PhoneControlScreen extends ConsumerWidget {
               tint: 4,
               title: '底层操控引擎',
               segments: const [
-                PillSegment(PhoneBackendMode.auto, '自动优先'),
-                PillSegment(PhoneBackendMode.shizuku, '仅 Shizuku'),
-                PillSegment(PhoneBackendMode.accessibility, '仅无障碍'),
+                PillSegment(PhoneBackendMode.auto, '自动'),
+                PillSegment(PhoneBackendMode.root, 'Root'),
+                PillSegment(PhoneBackendMode.shizuku, 'Shizuku'),
+                PillSegment(PhoneBackendMode.accessibility, '无障碍'),
               ],
               selected: phone.backendMode,
               onChanged: (mode) => unawaited(
@@ -268,26 +298,90 @@ class PhoneControlScreen extends ConsumerWidget {
               ),
             ),
             SettingsTile(
+              icon: AppIcons.engine,
+              tint: 4,
+              title: phone.rootServiceConnected
+                  ? 'Root 特权引擎已连接（免 Shizuku）'
+                  : phone.rootAvailable
+                  ? 'Root 权限已就绪 · 点击立即启动引擎'
+                  : '连接 Root 特权引擎（推荐）',
+              subtitle: phone.rootAvailable
+                  ? '直接以 UID 0 运行系统级输入注入、稳定截屏、后台虚拟屏与深度保活，无需安装 Shizuku'
+                  : '在 KernelSU / Magisk 授予 AGY Go Root 权限后即可彻底替代 Shizuku',
+              value: Text(
+                rootStatusLabel,
+                style: TextStyle(
+                  color: phone.rootAvailable ? dsh.success : dsh.warning,
+                ),
+              ),
+              onTap: () async {
+                final res = await ref
+                    .read(phoneControlProvider.notifier)
+                    .connectRootPrivileged();
+                if (context.mounted) {
+                  showBriefNotice(context, res.message);
+                }
+              },
+            ),
+            SettingsSwitchTile(
+              icon: AppIcons.accessibility,
+              tint: 4,
+              title: 'Root 自动恢复无障碍服务',
+              subtitle: '检测到无障碍服务被系统杀掉或卡住未绑定时，自动通过 Root 解除受限设置并重新拉起',
+              value: phone.autoRestoreAccessibility,
+              onChanged: (v) => unawaited(
+                ref
+                    .read(phoneControlProvider.notifier)
+                    .setAutoRestoreAccessibility(v),
+              ),
+            ),
+            SettingsTile(
+              icon: AppIcons.refresh,
+              tint: 4,
+              title: '立即通过 Root 恢复无障碍',
+              subtitle: '写入系统无障碍配置并解除 Android 受限设置，无需手动进系统设置反复开关',
+              onTap: () async {
+                final res = await ref
+                    .read(phoneControlProvider.notifier)
+                    .restoreAccessibilityNow();
+                if (context.mounted) {
+                  showBriefNotice(context, res.message);
+                }
+              },
+            ),
+            SettingsTile(
+              icon: AppIcons.verified,
+              tint: 4,
+              title: 'Root 一键静默授全套系统权限',
+              subtitle: '自动授予所有文件访问、悬浮窗、通知、电池白名单、解除受限设置并开启无障碍',
+              onTap: () async {
+                final res = await ref
+                    .read(phoneControlProvider.notifier)
+                    .grantAllPermissionsWithRoot();
+                if (context.mounted) {
+                  showBriefNotice(context, res.message);
+                }
+              },
+            ),
+            SettingsTile(
               icon: AppIcons.power,
               tint: 4,
               title: phone.shizukuReady
-                  ? 'Shizuku 特权引擎已授权'
+                  ? 'Shizuku 备用引擎已授权'
                   : phone.shizukuRunning
-                  ? '请求 Shizuku 授权（推荐）'
+                  ? '请求 Shizuku 授权（无 Root 备用）'
                   : phone.shizukuInstalled
-                  ? '打开 Shizuku 并启动服务'
-                  : '未检测到 Shizuku',
-              subtitle: phone.shizukuReady
-                  ? '支持系统级输入注入、稳定截屏、辅助中文输入法与后台虚拟屏操控'
-                  : phone.shizukuRunning
-                  ? 'Shizuku 正在运行，点此一键弹出系统授权框'
-                  : phone.shizukuInstalled
-                  ? '请通过无线调试启动 Shizuku 后返回授权'
-                  : '安装并激活 Shizuku 后可解锁后台虚拟屏、免受限设置与更强点击/中文输入',
+                  ? '打开 Shizuku（无 Root 备用）'
+                  : 'Shizuku（无 Root 备用 · 未安装）',
+              subtitle: phone.rootAvailable
+                  ? '已检测到 Root 权限，默认直接走 Root 引擎，可忽略 Shizuku'
+                  : phone.shizukuReady
+                  ? '支持系统级输入注入、稳定截屏与后台虚拟屏操控'
+                  : '无 Root 设备可安装 Shizuku 解锁虚拟屏',
               value: Text(
                 shizukuStatusLabel,
                 style: TextStyle(
-                  color: phone.shizukuReady ? dsh.success : dsh.warning,
+                  color: phone.shizukuReady ? dsh.success : dsh.textTertiary,
                 ),
               ),
               onTap: () async {
@@ -334,7 +428,7 @@ class PhoneControlScreen extends ConsumerWidget {
                   .read(phoneControlProvider.notifier)
                   .openAccessibilitySettings(),
             ),
-            if (!phone.accessibilityConnected && !phone.shizukuReady)
+            if (!phone.accessibilityConnected && !phone.privilegedReady)
               SettingsTile(
                 icon: AppIcons.securityWarning,
                 tint: 3,
@@ -368,7 +462,7 @@ class PhoneControlScreen extends ConsumerWidget {
                 title: '重载本机引擎立即接入 MCP',
                 subtitle: hasActiveChat
                     ? '当前有运行中的对话，请等完成后再重载'
-                    : '让正在运行的 agy acp 立即重新加载最新 14 个 phone_* MCP 工具',
+                    : '让正在运行的 agy acp 立即重新加载最新 15 个 phone_* MCP 工具',
                 onTap: hasActiveChat
                     ? () => showBriefNotice(context, '当前有对话运行中，完成后可重载')
                     : () {
@@ -399,14 +493,14 @@ class PhoneControlScreen extends ConsumerWidget {
               icon: AppIcons.add,
               tint: 2,
               title: phone.isCreatingDisplay ? '正在创建后台虚拟屏…' : '新建后台虚拟屏幕',
-              subtitle: phone.shizukuReady
-                  ? '创建与手机主屏同分辨率的隔离虚拟屏，支持直接预览与 AI 后台操作'
-                  : '需先完成上方 Shizuku 授权后可用',
+              subtitle: phone.privilegedReady
+                  ? '创建与手机主屏同分辨率的隔离虚拟屏，支持直接预览与 AI 后台操作（${phone.rootAvailable ? "Root 直连" : "Shizuku"}）'
+                  : '需先授予 Root 权限或 Shizuku 授权后可用',
               onTap: phone.isCreatingDisplay
                   ? null
                   : () async {
-                      if (!phone.shizukuReady) {
-                        showBriefNotice(context, '请先激活并授权 Shizuku');
+                      if (!phone.privilegedReady) {
+                        showBriefNotice(context, '请先在 KernelSU / Magisk 授予 Root 权限或激活 Shizuku');
                         return;
                       }
                       final created = await ref
@@ -547,7 +641,7 @@ class PhoneControlScreen extends ConsumerWidget {
                 tinted: false,
                 title: 'agy 引擎 MCP 握手状态',
                 subtitle: selfCheck.mcpClientConnected
-                    ? 'agy 已完成 initialize 握手，可直接调用 14 个 phone_* 工具'
+                    ? 'agy 已完成 initialize 握手，可直接调用 15 个 phone_* 工具'
                     : '尚未收到 agy 握手请求（可点上方「重载本机引擎立即接入 MCP」）',
                 chevron: false,
               ),

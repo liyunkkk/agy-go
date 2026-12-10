@@ -26,9 +26,8 @@ Future<LocalRuntimeMode?> showRuntimeModePickerSheet(
   final initialSettings = ref.read(settingsProvider);
   final initialStatus = ref.read(localRuntimeProvider).status;
   var selected = initialSettings.localRuntimeMode;
-  // On x86_64 emulators where native Android binary is unavailable, preselect PRoot.
-  if (!initialStatus.nativeSupported && initialStatus.prootSupported) {
-    selected = LocalRuntimeMode.proot;
+  if (!initialStatus.nativeSupported) {
+    selected = LocalRuntimeMode.droidspaces;
   }
 
   var confirmed = false;
@@ -43,7 +42,6 @@ Future<LocalRuntimeMode?> showRuntimeModePickerSheet(
         final dsh = DshColors.of(sheet);
         final status = ref.read(localRuntimeProvider).status;
         final isSelectedInstalled = switch (selected) {
-          LocalRuntimeMode.proot => status.prootInstalled,
           LocalRuntimeMode.droidspaces => status.droidspacesInstalled,
           LocalRuntimeMode.nativeBionic => status.nativeInstalled,
         };
@@ -54,7 +52,6 @@ Future<LocalRuntimeMode?> showRuntimeModePickerSheet(
                   ? '使用${selected.label}并启动'
                   : '切换至${selected.label}')
             : switch (selected) {
-                LocalRuntimeMode.proot => '选择并下载 PRoot Ubuntu + agy',
                 LocalRuntimeMode.droidspaces => '选择并安装 Linux agy 到容器',
                 LocalRuntimeMode.nativeBionic => '选择并安装官方原生 agy',
               };
@@ -71,7 +68,7 @@ Future<LocalRuntimeMode?> showRuntimeModePickerSheet(
                 Padding(
                   padding: const EdgeInsets.fromLTRB(16, 0, 16, 14),
                   child: Text(
-                    '三种模式共享同一套 Google 登录态与 MCP / Skills / Agents / Hooks 配置，后续随时可在「本机引擎」或「设置 › 本机运行模式」中切换。',
+                    '两种模式共享同一套 Google 登录态与 MCP / Skills / Agents / Hooks 配置，默认优先使用 Droidspaces 原生 Linux 容器，随时可在「本机引擎」切换。',
                     style: theme.textTheme.bodySmall?.copyWith(
                       color: dsh.textTertiary,
                       height: 1.45,
@@ -84,81 +81,51 @@ Future<LocalRuntimeMode?> showRuntimeModePickerSheet(
                     crossAxisAlignment: CrossAxisAlignment.stretch,
                     children: [
                       _RuntimeModeOptionCard(
-                        icon: AppIcons.thisPhone,
-                        tintColor: theme.colorScheme.primary,
-                        title: '原生运行（Android Bionic）',
-                        badgeLabel: status.nativeInstalled
-                            ? '已安装${status.nativeVersion != null ? ' v${status.nativeVersion}' : ''}'
-                            : '推荐 · 默认',
-                        badgeTone: status.nativeInstalled
-                            ? StatusTone.ok
-                            : StatusTone.busy,
-                        bullets: const [
-                          '内核直跑、零 ptrace 开销，启动最快、最省电',
-                          '极轻体积，直接访问手机存储路径，切换工作区免重启',
-                          '仅内置 POSIX sh + toybox，无 git / python3 / node（重度开发建议配 SSH）',
-                        ],
-                        selected: selected == LocalRuntimeMode.nativeBionic,
-                        enabled: status.nativeSupported || !status.prootSupported,
-                        disabledHint: !status.nativeSupported &&
-                                status.prootSupported
-                            ? '当前设备架构 (${status.abi}) 不支持原生 Android 包，请使用 PRoot'
-                            : null,
-                        onTap: () => setState(
-                          () => selected = LocalRuntimeMode.nativeBionic,
-                        ),
-                      ),
-                      const SizedBox(height: 12),
-                      _RuntimeModeOptionCard(
-                        icon: AppIcons.terminal,
-                        tintColor: dsh.success,
-                        title: 'PRoot Linux（Ubuntu 24.04）',
-                        badgeLabel: status.prootInstalled
-                            ? '已安装${status.prootVersion != null ? ' v${status.prootVersion}' : ''}'
-                            : status.prootBundled
-                            ? '已内置镜像'
-                            : '按需下载',
-                        badgeTone: status.prootInstalled
-                            ? StatusTone.ok
-                            : StatusTone.idle,
-                        bullets: const [
-                          '完整 Ubuntu 24.04 + GNU bash + apt，可装 git / python3 / node / npx',
-                          '支持在手机本地直接跑 Stdio MCP、Shell Hooks 与各类脚本工具',
-                          '首次需下载基础容器，磁盘占用较高且速度/耗电略逊于原生',
-                        ],
-                        selected: selected == LocalRuntimeMode.proot,
-                        enabled: status.prootSupported || !status.nativeSupported,
-                        disabledHint: !status.prootSupported &&
-                                status.nativeSupported
-                            ? '当前设备架构 (${status.abi}) 暂不支持 PRoot 容器'
-                            : null,
-                        onTap: () =>
-                            setState(() => selected = LocalRuntimeMode.proot),
-                      ),
-                      const SizedBox(height: 12),
-                      _RuntimeModeOptionCard(
                         icon: AppIcons.engine,
-                        tintColor: dsh.info,
+                        tintColor: theme.colorScheme.primary,
                         title: 'Droidspaces 容器（Root 原生 Linux）',
                         badgeLabel: status.droidspacesInstalled
                             ? '已就绪 · ${status.droidspacesContainer}${status.droidspacesVersion != null ? ' v${status.droidspacesVersion}' : ''}'
                             : status.droidspacesAvailable
-                            ? '容器运行中 · ${status.droidspacesContainer}'
-                            : '需 Root · 复用已有容器',
+                            ? '默认推荐 · ${status.droidspacesContainer}'
+                            : '默认推荐 · 需 Root',
                         badgeTone: status.droidspacesInstalled
                             ? StatusTone.ok
-                            : status.droidspacesAvailable
-                            ? StatusTone.busy
-                            : StatusTone.idle,
+                            : StatusTone.busy,
                         bullets: const [
-                          '复用手机现有的 Droidspaces 容器，无需再多装一套 Ubuntu，彻底节省空间',
-                          '原生内核命名空间直跑、零 PRoot ptrace 损耗，Host 网络天然打通本机 MCP 控机',
+                          '复用手机现有的 Droidspaces 容器，零 PRoot 损耗、无需重复下载 Ubuntu',
+                          '完整原生 Linux 工具链（git / python3 / bash / apt），Host 网络直通手机 MCP',
                           '需先在 KernelSU / Magisk 授予 Root 权限，并确保目标容器正在运行',
                         ],
                         selected: selected == LocalRuntimeMode.droidspaces,
                         enabled: true,
                         onTap: () => setState(
                           () => selected = LocalRuntimeMode.droidspaces,
+                        ),
+                      ),
+                      const SizedBox(height: 12),
+                      _RuntimeModeOptionCard(
+                        icon: AppIcons.thisPhone,
+                        tintColor: dsh.success,
+                        title: '原生运行（Android Bionic 备用）',
+                        badgeLabel: status.nativeInstalled
+                            ? '已安装${status.nativeVersion != null ? ' v${status.nativeVersion}' : ''}'
+                            : '免 Root 备用',
+                        badgeTone: status.nativeInstalled
+                            ? StatusTone.ok
+                            : StatusTone.idle,
+                        bullets: const [
+                          '免 Root、内核直跑，容器未启动时可随时切换作为极简应急备用',
+                          '极轻体积、启动最快、最省电，直接访问手机存储路径',
+                          '仅内置 POSIX sh + toybox，无 git / python3 / node 工具链',
+                        ],
+                        selected: selected == LocalRuntimeMode.nativeBionic,
+                        enabled: status.nativeSupported,
+                        disabledHint: !status.nativeSupported
+                            ? '当前设备架构 (${status.abi}) 不支持原生 Android 包，请使用 Droidspaces'
+                            : null,
+                        onTap: () => setState(
+                          () => selected = LocalRuntimeMode.nativeBionic,
                         ),
                       ),
                       const SizedBox(height: 16),

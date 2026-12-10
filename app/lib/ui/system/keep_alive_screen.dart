@@ -37,19 +37,21 @@ class _KeepAliveScreenState extends ConsumerState<KeepAliveScreen> {
     final dev = sys.device;
     final dsh = DshColors.of(context);
     final theme = Theme.of(context);
-    final shizukuReady = phone.shizukuRunning && phone.shizukuPermissionGranted;
-    final shizukuLabel = !phone.shizukuInstalled
-        ? '未安装 Shizuku'
+    final privilegedReady = phone.privilegedReady;
+    final privLabel = phone.rootAvailable
+        ? 'Root 已就绪 (UID 0 · 免 Shizuku)'
+        : !phone.shizukuInstalled
+        ? '未检测到 Root 或 Shizuku'
         : !phone.shizukuRunning
         ? 'Shizuku 未启动'
         : !phone.shizukuPermissionGranted
-        ? '待授权'
-        : '已就绪 (uid ${phone.shizukuUid ?? 2000})';
+        ? 'Shizuku 待授权'
+        : 'Shizuku 已就绪 (uid ${phone.shizukuUid ?? 2000})';
     final keepAliveResult = sys.shizukuKeepAliveResult;
 
     return AppPage.list(
       title: '保活与更新',
-      subtitle: const Text('Shizuku 深度保活、国产 ROM 省电豁免与版本检查'),
+      subtitle: const Text('Root / Shizuku 深度保活、自动恢复无障碍与省电豁免'),
       actions: [
         GlassIconButton(
           icon: AppIcons.refresh,
@@ -82,39 +84,65 @@ class _KeepAliveScreenState extends ConsumerState<KeepAliveScreen> {
           ),
         ),
         SettingsSection(
-          title: 'Shizuku 深度保活（推荐）',
+          title: 'Root / Shizuku 深度保活（推荐）',
           footer: const Text(
-            '借助已授权的 Shizuku 为 AGY Go 自身写入 Doze 白名单、解除 AppOps 后台限制、置为活跃待机桶、放行 netpolicy 后台联网，并可选关闭 Android 12+ 幽灵进程限制——显著降低切后台后网页版断连、虚拟屏操控断联和网络掉线。重启手机后重新点一次即可恢复。',
+            '优先直接通过 Root（免 Shizuku）为 AGY Go 写入 Doze 白名单、解除 AppOps 后台限制、置为活跃待机桶、放行后台联网，并可选关闭 Android 12+ 幽灵进程限制。',
           ),
           children: [
             InfoRow(
-              label: 'Shizuku 状态',
-              value: shizukuLabel,
+              label: '特权引擎状态',
+              value: privLabel,
+            ),
+            SettingsSwitchTile(
+              icon: AppIcons.accessibility,
+              tint: 4,
+              title: 'Root 自动恢复无障碍服务',
+              subtitle: '无障碍被系统杀后台或掉线时自动通过 Root 重新拉起并解除受限设置',
+              value: phone.autoRestoreAccessibility,
+              onChanged: (v) => unawaited(
+                ref
+                    .read(phoneControlProvider.notifier)
+                    .setAutoRestoreAccessibility(v),
+              ),
+            ),
+            SettingsTile(
+              icon: AppIcons.verified,
+              tint: 4,
+              title: 'Root 一键静默授全套系统权限',
+              subtitle: '自动授予所有文件访问、悬浮窗、电池白名单、受限设置与无障碍',
+              onTap: () async {
+                final res = await ref
+                    .read(phoneControlProvider.notifier)
+                    .grantAllPermissionsWithRoot();
+                if (context.mounted) {
+                  showBriefNotice(context, res.message);
+                }
+              },
             ),
             if (dev.sdkInt == 0 || dev.sdkInt >= 31)
               SettingsSwitchTile(
                 icon: AppIcons.engine,
                 tint: 2,
                 title: '停用子进程限制（防幽灵进程杀手）',
-                subtitle: '等价于开发者选项「停用子进程限制」，避免后台杀掉 agy / PRoot 子进程',
+                subtitle: '等价于开发者选项「停用子进程限制」，避免后台杀掉 agy 子进程',
                 value: _disablePhantomProcs,
                 onChanged: (v) => setState(() => _disablePhantomProcs = v),
               ),
             SettingsTile(
               icon: AppIcons.keepAlive,
-              tint: shizukuReady ? 4 : 3,
+              tint: privilegedReady ? 4 : 3,
               title: sys.applyingShizukuKeepAlive
-                  ? '正在应用 Shizuku 深度保活…'
-                  : shizukuReady
-                  ? '一键应用 Shizuku 深度保活'
-                  : '前往配置 / 授权 Shizuku',
-              subtitle: shizukuReady
+                  ? '正在应用深度保活…'
+                  : privilegedReady
+                  ? (phone.rootAvailable ? '一键应用 Root 深度保活' : '一键应用 Shizuku 深度保活')
+                  : '前往授权 Root / Shizuku',
+              subtitle: privilegedReady
                   ? '对本应用执行 Doze + AppOps + 活跃桶 + 后台联网白名单'
-                  : '授权后即可免 Root 解除后台冻结与断网限制',
+                  : '在 KernelSU / Magisk 授予 Root 权限后即可免 Shizuku 使用',
               onTap: sys.applyingShizukuKeepAlive
                   ? null
                   : () async {
-                      if (!shizukuReady) {
+                      if (!privilegedReady) {
                         await Navigator.of(context).push(
                           MaterialPageRoute<void>(
                             builder: (_) => const PhoneControlScreen(),
@@ -131,12 +159,12 @@ class _KeepAliveScreenState extends ConsumerState<KeepAliveScreen> {
                       if (res.ok) {
                         showBriefNotice(
                           context,
-                          'Shizuku 深度保活已生效（${res.passedCount}/${res.totalCount} 项通过）',
+                          '${phone.rootAvailable ? "Root" : "Shizuku"} 深度保活已生效（${res.passedCount}/${res.totalCount} 项通过）',
                         );
                       } else {
                         showBriefNotice(
                           context,
-                          res.error ?? 'Shizuku 深度保活执行失败',
+                          res.error ?? '深度保活执行失败',
                         );
                       }
                     },

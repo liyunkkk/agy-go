@@ -209,7 +209,7 @@ class _VirtualDisplayPreviewPageState
         '已在虚拟屏 #${widget.display.displayId} 启动 ${res.label ?? chosen.label}',
       );
     } else {
-      showBriefNotice(context, '启动 ${chosen.label} 失败，请确认 Shizuku 正常');
+      showBriefNotice(context, '启动 ${chosen.label} 失败，请确认 Root / Shizuku 特权引擎正常');
     }
   }
 

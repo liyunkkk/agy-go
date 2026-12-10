@@ -48,7 +48,6 @@ class QuickPanel extends ConsumerWidget {
     DrawerDestination.remote,
     DrawerDestination.terminal,
     DrawerDestination.phone,
-    DrawerDestination.pet,
     DrawerDestination.share,
     DrawerDestination.keepAlive,
     DrawerDestination.features,

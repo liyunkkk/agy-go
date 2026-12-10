@@ -53,7 +53,7 @@ class PhoneStorageStatus {
     this.legacy = false,
     this.guestPath = '/sdcard',
     this.hostPath = '/storage/emulated/0',
-    this.outputPath = '/storage/emulated/0/Download/AGY-Go',
+    this.outputPath = '/storage/emulated/0/Download/agy-worker',
     this.supportsAllFilesAccess = false,
     this.needsAllFilesFallback = false,
   });
@@ -66,7 +66,7 @@ class PhoneStorageStatus {
         guestPath: raw['guestPath'] as String? ?? '/sdcard',
         hostPath: raw['hostPath'] as String? ?? '/storage/emulated/0',
         outputPath:
-            raw['outputPath'] as String? ?? '/storage/emulated/0/Download/AGY-Go',
+            raw['outputPath'] as String? ?? '/storage/emulated/0/Download/agy-worker',
         supportsAllFilesAccess: raw['supportsAllFilesAccess'] == true,
         needsAllFilesFallback: raw['needsAllFilesFallback'] == true,
       );
@@ -202,7 +202,7 @@ class RuntimeStatus {
     this.droidspacesUser = '',
     this.droidspacesBinPath = '/data/local/Droidspaces/bin/droidspaces',
     this.droidspacesAgyPath = '/usr/local/bin/agy',
-    this.droidspacesWorkdir = '/root/workspace',
+    this.droidspacesWorkdir = '/storage/emulated/0/Download/agy-worker',
     this.droidspacesError,
     this.droidspacesContainers = const [],
     this.preferProot = false,
@@ -276,7 +276,7 @@ class RuntimeStatus {
       droidspacesAgyPath:
           raw['droidspacesAgyPath'] as String? ?? '/usr/local/bin/agy',
       droidspacesWorkdir:
-          raw['droidspacesWorkdir'] as String? ?? '/root/workspace',
+          raw['droidspacesWorkdir'] as String? ?? '/storage/emulated/0/Download/agy-worker',
       droidspacesError: raw['droidspacesError'] as String?,
       droidspacesContainers: dsContainers,
       preferProot: raw['preferProot'] == true,

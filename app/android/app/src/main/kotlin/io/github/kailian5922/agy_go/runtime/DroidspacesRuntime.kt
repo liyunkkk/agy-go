@@ -23,7 +23,7 @@ object DroidspacesRuntime {
     const val DEFAULT_BINARY_PATH = "/data/local/Droidspaces/bin/droidspaces"
     const val DEFAULT_CONTAINER_NAME = "ubuntu"
     const val DEFAULT_AGY_PATH = "/usr/local/bin/agy"
-    const val DEFAULT_WORKDIR = "/root/workspace"
+    const val DEFAULT_WORKDIR = "/storage/emulated/0/Download/agy-worker"
     const val CONTAINER_ACP_LOG_PATH = "/tmp/agy-acp-live.log"
 
     private val SAFE_IDENTIFIER = Regex("^[A-Za-z0-9._-]+$")
@@ -70,8 +70,7 @@ object DroidspacesRuntime {
             get() {
                 val raw = workdir.trim()
                 if (raw.startsWith("/")) return raw
-                val u = effectiveUser
-                return if (u.isEmpty() || u == "root") "/root/workspace" else "/home/$u/workspace"
+                return DEFAULT_WORKDIR
             }
 
         val guestHomeDir: String
@@ -469,7 +468,9 @@ object DroidspacesRuntime {
         val guestHome = config.guestHomeDir
         val filesToAlwaysSync = listOf(
             ".gemini/antigravity-cli/settings.json" to "600",
+            ".gemini/antigravity-cli/hooks.json" to "644",
             ".gemini/config/mcp_config.json" to "600",
+            ".gemini/config/config.json" to "644",
             ".gemini/GEMINI.md" to "644",
             "AGENTS.md" to "644",
         )
@@ -483,6 +484,23 @@ object DroidspacesRuntime {
             }
         }
 
+        // Sync user customization directories (skills, rules, agents) from host homeDir into container.
+        for (relDir in listOf(
+            ".gemini/antigravity-cli/skills",
+            ".gemini/antigravity-cli/rules",
+            ".gemini/antigravity-cli/agents",
+            ".gemini/skills",
+            ".gemini/rules",
+        )) {
+            val hostDir = File(homeDir, relDir)
+            if (!hostDir.isDirectory) continue
+            runCatching {
+                syncDirectoryToContainer(config, hostDir, "$guestHome/$relDir")
+            }.onFailure { e ->
+                onLog?.invoke("[droidspaces] sync dir $relDir skipped: ${e.message}")
+            }
+        }
+
         // Seed container with existing host OAuth credentials if container is not signed in yet,
         // so switching from Native Bionic / PRoot to Droidspaces reuses Google login seamlessly.
         for (rel in OAUTH_REL_PATHS) {
@@ -492,6 +510,24 @@ object DroidspacesRuntime {
                     writeFileToContainer(config, hostFile, "$guestHome/$rel", "600", overwrite = false)
                 }
             }
+        }
+    }
+
+    private fun syncDirectoryToContainer(
+        config: Config,
+        hostDir: File,
+        guestDirPath: String,
+    ) {
+        val files = hostDir.walkTopDown()
+            .filter { it.isFile }
+            .take(128)
+            .toList()
+        if (files.isEmpty()) return
+        val basePath = hostDir.absolutePath.trimEnd('/')
+        for (f in files) {
+            val rel = f.absolutePath.removePrefix(basePath).trimStart('/')
+            if (rel.isEmpty() || rel.contains("..")) continue
+            writeFileToContainer(config, f, "$guestDirPath/$rel", "644", overwrite = true)
         }
     }
 

@@ -5,7 +5,10 @@ import 'package:agy_go/app.dart';
 import 'package:agy_go/state/agy_config_state.dart';
 import 'package:agy_go/state/commands_state.dart';
 import 'package:agy_go/state/runtime_state.dart';
+import 'package:acp_client/acp_client.dart';
 import 'package:agy_go/state/settings_state.dart';
+import 'package:agy_go/state/workspaces_state.dart';
+import 'package:agy_go/ui/chat/permission_card.dart';
 import 'package:agy_go/ui/engine/engine_screen.dart';
 import 'package:agy_go/ui/features/agy_customizations_pages.dart';
 import 'package:agy_go/ui/settings/settings_screen.dart';
@@ -43,9 +46,9 @@ void main() {
     }
   });
 
-  group('Runtime mode selection (Native Bionic vs PRoot Ubuntu)', () {
+  group('Runtime mode selection (Droidspaces vs Native Bionic)', () {
     test('LocalRuntimeMode parses and persists choice in SettingsController', () async {
-      expect(LocalRuntimeMode.parse('proot'), LocalRuntimeMode.proot);
+      expect(LocalRuntimeMode.parse('proot'), LocalRuntimeMode.droidspaces);
       expect(
         LocalRuntimeMode.parse('droidspaces'),
         LocalRuntimeMode.droidspaces,
@@ -54,7 +57,7 @@ void main() {
         LocalRuntimeMode.parse('native_bionic'),
         LocalRuntimeMode.nativeBionic,
       );
-      expect(LocalRuntimeMode.parse(null), LocalRuntimeMode.nativeBionic);
+      expect(LocalRuntimeMode.parse(null), LocalRuntimeMode.droidspaces);
 
       final container = ProviderContainer();
       addTearDown(container.dispose);
@@ -63,28 +66,79 @@ void main() {
       await Future<void>.delayed(const Duration(milliseconds: 40));
       expect(
         container.read(settingsProvider).localRuntimeMode,
-        LocalRuntimeMode.nativeBionic,
+        LocalRuntimeMode.droidspaces,
+      );
+      expect(
+        container.read(settingsProvider).droidspacesWorkdir,
+        '/storage/emulated/0/Download/agy-worker',
       );
       expect(container.read(settingsProvider).runtimeModeChosen, isFalse);
 
       await container
           .read(settingsProvider.notifier)
-          .setLocalRuntimeMode(LocalRuntimeMode.proot);
+          .setLocalRuntimeMode(LocalRuntimeMode.nativeBionic);
       expect(
         container.read(settingsProvider).localRuntimeMode,
-        LocalRuntimeMode.proot,
+        LocalRuntimeMode.nativeBionic,
       );
       expect(container.read(settingsProvider).runtimeModeChosen, isTrue);
 
       final prefs = await SharedPreferences.getInstance();
-      expect(prefs.getString('agy.localRuntimeMode'), 'proot');
+      expect(prefs.getString('agy.localRuntimeMode'), 'native_bionic');
       expect(prefs.getBool('agy.runtimeModeChosen'), isTrue);
     });
 
+    test('sanitizeLocalWorkspaceCwd rewrites Android private paths in Droidspaces mode', () {
+      expect(
+        sanitizeLocalWorkspaceCwd(
+          '/data/user/0/io.github.kailian5922.agy_go/files/home/workspace',
+          isLocal: true,
+          isDroidspaces: true,
+          droidspacesWorkdir: '/storage/emulated/0/Download/agy-worker',
+        ),
+        '/storage/emulated/0/Download/agy-worker',
+      );
+      expect(
+        sanitizeLocalWorkspaceCwd(
+          '/storage/emulated/0/Download/agy-worker/demo',
+          isLocal: true,
+          isDroidspaces: true,
+          droidspacesWorkdir: '/storage/emulated/0/Download/agy-worker',
+        ),
+        '/storage/emulated/0/Download/agy-worker/demo',
+      );
+    });
+
+    test('PermissionCard localizes English ACP permission labels to Chinese', () {
+      expect(
+        localizePermissionOptionLabel(
+          const AcpPermissionOption(
+            optionId: 'allow_once',
+            name: 'Allow once',
+            kind: AcpPermissionOptionKind.allowOnce,
+          ),
+          isAllow: true,
+        ),
+        '允许本次',
+      );
+      expect(
+        localizePermissionOptionLabel(
+          const AcpPermissionOption(
+            optionId: 'reject_once',
+            name: 'Reject once',
+            kind: AcpPermissionOptionKind.rejectOnce,
+          ),
+          isAllow: false,
+        ),
+        '拒绝本次',
+      );
+      expect(localizeToolKindLabel(AcpToolKind.execute), '执行命令');
+    });
+
     testWidgets(
-      'First launch on Android presents Native vs PRoot picker sheet and persists selection',
+      'First launch on Android presents Droidspaces vs Native picker sheet and persists selection',
       (tester) async {
-        var runtimeMode = 'native_bionic';
+        var runtimeMode = 'droidspaces';
         final installedModes = <String>[];
         const runtimeChannel = MethodChannel('agy/runtime');
         TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
@@ -96,13 +150,13 @@ void main() {
                     'abi': 'arm64-v8a',
                     'nativeSupported': true,
                     'nativeInstalled': false,
-                    'prootSupported': true,
+                    'prootSupported': false,
                     'prootInstalled': false,
                     'prootAvailable': false,
                     'droidspacesSupported': true,
                     'droidspacesAvailable': false,
                     'droidspacesInstalled': false,
-                    'preferProot': runtimeMode == 'proot',
+                    'preferProot': false,
                     'runtimeMode': runtimeMode,
                     'executionMode': runtimeMode,
                   };
@@ -112,12 +166,12 @@ void main() {
                   return const <String, Object?>{};
                 case 'setPreferProot':
                   runtimeMode = (call.arguments as Map)['enabled'] == true
-                      ? 'proot'
+                      ? 'droidspaces'
                       : 'native_bionic';
                   return null;
                 case 'setRuntimeMode':
                   runtimeMode =
-                      (call.arguments as Map)['mode'] as String? ?? 'native_bionic';
+                      (call.arguments as Map)['mode'] as String? ?? 'droidspaces';
                   return null;
                 case 'install':
                   final mode = (call.arguments as Map?)?['mode'] as String?;
@@ -148,40 +202,18 @@ void main() {
         final container = ProviderScope.containerOf(
           tester.element(find.byType(HomeShell)),
         );
-        expect(
-          container.read(settingsProvider).loaded,
-          isTrue,
-          reason: 'settingsProvider should finish loading',
-        );
-        expect(
-          container.read(settingsProvider).runtimeModeChosen,
-          isFalse,
-          reason: 'first launch should have runtimeModeChosen=false',
-        );
-        expect(
-          container.read(localRuntimeProvider).hydrated,
-          isTrue,
-          reason: 'localRuntimeProvider should finish hydrating',
-        );
-        expect(
-          container.read(localRuntimeProvider).status.nativeSupported,
-          isTrue,
-          reason: 'mock Android status reports nativeSupported=true',
-        );
-        expect(
-          container.read(localRuntimeProvider).status.prootSupported,
-          isTrue,
-          reason: 'mock Android status reports prootSupported=true',
-        );
+        expect(container.read(settingsProvider).loaded, isTrue);
+        expect(container.read(settingsProvider).runtimeModeChosen, isFalse);
+        expect(container.read(localRuntimeProvider).hydrated, isTrue);
 
         // Startup picker sheet appears automatically on Android first launch.
         expect(find.text('选择本机运行方式'), findsOneWidget);
-        expect(find.text('原生运行（Android Bionic）'), findsOneWidget);
-        expect(find.text('PRoot Linux（Ubuntu 24.04）'), findsOneWidget);
+        expect(find.text('Droidspaces 容器（Root 原生 Linux）'), findsOneWidget);
+        expect(find.text('原生运行（Android Bionic 备用）'), findsOneWidget);
 
-        // Select PRoot Linux and save without immediate install.
-        await tester.ensureVisible(find.text('PRoot Linux（Ubuntu 24.04）'));
-        await tester.tap(find.text('PRoot Linux（Ubuntu 24.04）'));
+        // Select Native Bionic fallback and save without immediate install.
+        await tester.ensureVisible(find.text('原生运行（Android Bionic 备用）'));
+        await tester.tap(find.text('原生运行（Android Bionic 备用）'));
         await tester.pump();
         await tester.pump(const Duration(milliseconds: 300));
         await tester.ensureVisible(find.text('仅保存此模式，稍后再安装'));
@@ -191,12 +223,12 @@ void main() {
         await tester.pump(const Duration(milliseconds: 500));
         await tester.pump();
 
-        expect(runtimeMode, 'proot');
+        expect(runtimeMode, 'native_bionic');
         expect(installedModes, isEmpty);
-        expect(find.text('一键安装 PRoot Ubuntu + agy'), findsOneWidget);
+        expect(find.text('一键安装官方 agy'), findsOneWidget);
 
         final prefs = await SharedPreferences.getInstance();
-        expect(prefs.getString('agy.localRuntimeMode'), 'proot');
+        expect(prefs.getString('agy.localRuntimeMode'), 'native_bionic');
         expect(prefs.getBool('agy.runtimeModeChosen'), isTrue);
       },
     );

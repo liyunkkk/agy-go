@@ -46,7 +46,7 @@ class RuntimeController private constructor(private val context: Context) {
     )
     @Volatile private var runtimeMode: String = normalizeRuntimeMode(
         prefs.getString(K_RUNTIME_MODE, null)
-            ?: if (prefs.getBoolean(K_PREFER_PROOT, false)) "proot" else "native_bionic",
+            ?: DroidspacesRuntime.MODE_DROIDSPACES,
     )
     @Volatile private var preferProot: Boolean = runtimeMode == "proot"
     @Volatile private var droidspacesConfig: DroidspacesRuntime.Config = DroidspacesRuntime.Config(
@@ -135,7 +135,7 @@ class RuntimeController private constructor(private val context: Context) {
             "runtimeMode" to runtimeMode,
             "executionMode" to executionMode,
             "installedVersion" to installedVersion,
-            "workspacePath" to installer.workspaceDir.absolutePath,
+            "workspacePath" to (if (runtimeMode == DroidspacesRuntime.MODE_DROIDSPACES) droidspacesConfig.effectiveWorkdir else installer.workspaceDir.absolutePath),
             "homePath" to installer.homeDir.absolutePath,
             "binPath" to installer.binDir.absolutePath,
             "prootBinPath" to installer.resolveProotExecutable()?.absolutePath,
@@ -625,6 +625,9 @@ class RuntimeController private constructor(private val context: Context) {
                 val resolvedPath = probed.agyResolvedPath
                 if (!resolvedPath.isNullOrBlank() && resolvedPath != activeDsConfig.effectiveAgyPath) {
                     activeDsConfig = activeDsConfig.copy(agyPath = resolvedPath)
+                }
+                if (activeDsConfig.effectiveWorkdir.startsWith(PhoneStorage.hostRoot())) {
+                    runCatching { File(activeDsConfig.effectiveWorkdir).mkdirs() }
                 }
             }
             // Prepare PhoneController OUTSIDE RuntimeController.lock to avoid AB-BA deadlock.
@@ -1599,9 +1602,8 @@ class RuntimeController private constructor(private val context: Context) {
         private const val K_DS_WORKDIR = "droidspaces_workdir"
 
         private fun normalizeRuntimeMode(raw: String?): String = when (raw?.trim()) {
-            DroidspacesRuntime.MODE_DROIDSPACES -> DroidspacesRuntime.MODE_DROIDSPACES
-            "proot" -> "proot"
-            else -> "native_bionic"
+            "native_bionic", "native" -> "native_bionic"
+            else -> DroidspacesRuntime.MODE_DROIDSPACES
         }
         private const val K_PHONE_STORAGE = "phone_storage"
         private const val K_AGENT_MODE = "agent_mode"

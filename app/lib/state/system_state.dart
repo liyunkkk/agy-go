@@ -183,7 +183,7 @@ class SystemToolsState {
 class SystemToolsController extends Notifier<SystemToolsState> {
   static const _channel = MethodChannel('agy/system');
   static const _latestReleaseApi =
-      'https://api.github.com/repos/Kailian5922/agy-go/releases/latest';
+      'https://api.github.com/repos/liyunkkk/agy-go/releases/latest';
 
   @override
   SystemToolsState build() {

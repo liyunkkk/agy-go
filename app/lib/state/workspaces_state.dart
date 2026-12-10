@@ -205,15 +205,33 @@ class WorkspacesController extends Notifier<WorkspacesState> {
           workspacePath: s.status.workspacePath,
           storagePath: s.status.phoneStoragePath,
           storageGranted: s.status.phoneStorageGranted,
+          executionMode: s.status.executionMode,
+          droidspacesWorkdir: s.status.droidspacesWorkdir,
         ),
       ),
     );
-    final phoneStorage = ref.watch(
-      settingsProvider.select((s) => s.phoneStorage),
+    final localSettings = ref.watch(
+      settingsProvider.select(
+        (s) => (
+          phoneStorage: s.phoneStorage,
+          runtimeMode: s.localRuntimeMode,
+          dsWorkdir: s.droidspacesWorkdir,
+        ),
+      ),
     );
+    final phoneStorage = localSettings.phoneStorage;
+    final isDroidspaces =
+        host.isLocal &&
+        (localSettings.runtimeMode == LocalRuntimeMode.droidspaces ||
+            runtimePaths.executionMode == 'droidspaces');
+    final dsWorkdir = localSettings.dsWorkdir.trim().isNotEmpty
+        ? localSettings.dsWorkdir.trim()
+        : runtimePaths.droidspacesWorkdir;
 
     final defaultPath = host.isLocal
-        ? (runtimePaths.workspacePath ?? connCwd ?? Directory.current.path)
+        ? (isDroidspaces
+              ? dsWorkdir
+              : (runtimePaths.workspacePath ?? connCwd ?? Directory.current.path))
         : (connCwd ?? '/root');
     final storageRoot = runtimePaths.storagePath;
 
@@ -601,17 +619,64 @@ final selectedWorkspaceProvider = Provider<WorkspaceItem?>(
 
 /// The real filesystem path passed to `agy acp` as `cwd` for new sessions and
 /// opened by default in the Workspace Files browser.
+/// Maps Android app-private paths (`/data/user/...`, `/data/data/...`) to the
+/// active Droidspaces container workdir so `agy acp` never fails with `no such directory`.
+String sanitizeLocalWorkspaceCwd(
+  String rawPath, {
+  required bool isLocal,
+  required bool isDroidspaces,
+  required String droidspacesWorkdir,
+}) {
+  final clean = normalizeWorkspacePath(rawPath);
+  if (!isLocal || !isDroidspaces) return clean;
+  if (clean.isEmpty ||
+      clean.startsWith('/data/user/') ||
+      clean.startsWith('/data/data/')) {
+    return normalizeWorkspacePath(
+      droidspacesWorkdir.trim().isNotEmpty
+          ? droidspacesWorkdir.trim()
+          : '/storage/emulated/0/Download/agy-worker',
+    );
+  }
+  return clean;
+}
+
 final effectiveWorkingDirProvider = Provider<String>((ref) {
+  final host = ref.watch(hostsProvider.select((h) => h.active));
+  final settings = ref.watch(
+    settingsProvider.select(
+      (s) => (mode: s.localRuntimeMode, dsWorkdir: s.droidspacesWorkdir),
+    ),
+  );
+  final runtime = ref.watch(localRuntimeProvider).status;
+  final isDroidspaces =
+      host.isLocal &&
+      (settings.mode == LocalRuntimeMode.droidspaces ||
+          runtime.executionMode == 'droidspaces');
+  final dsWorkdir = settings.dsWorkdir.trim().isNotEmpty
+      ? settings.dsWorkdir.trim()
+      : runtime.droidspacesWorkdir;
+
+  String finalize(String raw) => sanitizeLocalWorkspaceCwd(
+    raw,
+    isLocal: host.isLocal,
+    isDroidspaces: isDroidspaces,
+    droidspacesWorkdir: dsWorkdir,
+  );
+
   final ws = ref.watch(workspacesProvider);
   final selected = ws.selected;
-  if (selected != null && selected.path.isNotEmpty) return selected.path;
+  if (selected != null && selected.path.isNotEmpty) {
+    return finalize(selected.path);
+  }
   if (ws.workspaces.isNotEmpty && ws.workspaces.first.path.isNotEmpty) {
-    return ws.workspaces.first.path;
+    return finalize(ws.workspaces.first.path);
   }
   final conn = ref.watch(activeConnectionProvider).value;
-  if (conn != null && conn.defaultCwd.isNotEmpty) return conn.defaultCwd;
-  final runtime = ref.watch(localRuntimeProvider).status;
-  return runtime.workspacePath ?? Directory.current.path;
+  if (conn != null && conn.defaultCwd.isNotEmpty) {
+    return finalize(conn.defaultCwd);
+  }
+  return finalize(runtime.workspacePath ?? Directory.current.path);
 });
 
 /// Human-readable short display path (mirrors DSH Go's workspace_format).

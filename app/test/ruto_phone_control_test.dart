@@ -84,6 +84,7 @@ void main() {
   group('Ruto-GLM Shizuku phone state models', () {
     test('PhoneBackendMode parses wire values and falls back to auto', () {
       expect(PhoneBackendMode.parse('auto'), PhoneBackendMode.auto);
+      expect(PhoneBackendMode.parse('root'), PhoneBackendMode.root);
       expect(PhoneBackendMode.parse('shizuku'), PhoneBackendMode.shizuku);
       expect(
         PhoneBackendMode.parse('accessibility'),
@@ -139,6 +140,17 @@ void main() {
       );
       expect(shizukuStrictUnready.backendReady, isFalse);
       expect(shizukuStrictUnready.activeBackendLabel, '未就绪');
+
+      const rootReady = PhoneControlState(
+        enabled: true,
+        backendMode: PhoneBackendMode.auto,
+        rootAvailable: true,
+        rootServiceConnected: true,
+        usingRoot: true,
+      );
+      expect(rootReady.privilegedReady, isTrue);
+      expect(rootReady.backendReady, isTrue);
+      expect(rootReady.activeBackendLabel, 'Root 特权引擎');
     });
   });
 
@@ -203,7 +215,8 @@ void main() {
 
         expect(find.text('手机操控已完全就绪（Shizuku 特权引擎）'), findsOneWidget);
         expect(find.text('总开关与操控引擎（Ruto-GLM 融合方案）'), findsOneWidget);
-        expect(find.text('Shizuku 特权引擎已授权'), findsOneWidget);
+        expect(find.text('Shizuku 备用引擎已授权'), findsOneWidget);
+        expect(find.text('Root 自动恢复无障碍服务'), findsOneWidget);
 
         final scrollable = find.byType(Scrollable).first;
         await tester.scrollUntilVisible(

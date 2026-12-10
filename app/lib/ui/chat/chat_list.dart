@@ -100,7 +100,7 @@ class ChatList extends ConsumerWidget {
         if (st.phase == RuntimePhase.notInstalled ||
             (st.phase == RuntimePhase.error && st.installedVersion == null)) {
           modeSelector = SizedBox(
-            width: 300,
+            width: 248,
             child: SegmentedPill<LocalRuntimeMode>(
               selected: runtimeMode,
               onChanged: (mode) => unawaited(
@@ -111,21 +111,12 @@ class ChatList extends ConsumerWidget {
                     ),
               ),
               segments: const [
-                PillSegment(LocalRuntimeMode.nativeBionic, '原生'),
-                PillSegment(LocalRuntimeMode.proot, 'PRoot'),
                 PillSegment(LocalRuntimeMode.droidspaces, 'Droidspaces'),
+                PillSegment(LocalRuntimeMode.nativeBionic, '原生 Bionic'),
               ],
             ),
           );
           idle = switch (runtimeMode) {
-            LocalRuntimeMode.proot => ChatIdleAction(
-              message:
-                  'PRoot Ubuntu 24.04 + Linux 版 agy 尚未安装（免 Root，含完整 bash/apt）',
-              label: '一键安装 PRoot Ubuntu + agy',
-              onTap: () => ref
-                  .read(localRuntimeProvider.notifier)
-                  .installOrUpdate(mode: LocalRuntimeMode.proot),
-            ),
             LocalRuntimeMode.droidspaces => ChatIdleAction(
               message: st.droidspacesError ??
                   'Droidspaces 容器「${st.droidspacesContainer}」中尚未安装 Linux 版 agy（需 Root 授权）',
@@ -145,8 +136,6 @@ class ChatList extends ConsumerWidget {
         } else if (st.phase == RuntimePhase.installing) {
           idle = ChatIdleAction(
             message: switch (runtimeMode) {
-              LocalRuntimeMode.proot =>
-                '正在下载并配置 PRoot Ubuntu 24.04 与 Linux 版 agy…',
               LocalRuntimeMode.droidspaces =>
                 '正在下载官方 Linux 版 agy 并写入 Droidspaces 容器…',
               LocalRuntimeMode.nativeBionic =>

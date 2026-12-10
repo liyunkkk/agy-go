@@ -69,8 +69,8 @@ final _catalog = <_SettingSearchEntry>[
     builder: (_) => const RemoteControlPage(),
   ),
   _SettingSearchEntry(
-    title: '认证与本机引擎（原生 / PRoot 运行模式）',
-    subtitle: '安装官方 agy、在原生 Android 与 PRoot Ubuntu 容器间切换、Google 登录或 API Key',
+    title: '认证与本机引擎（Droidspaces / 原生运行模式）',
+    subtitle: '安装官方 agy、在 Droidspaces 原生 Linux 容器与原生 Bionic 间切换、Google 登录或 API Key',
     group: 'AI 与工作区',
     icon: AppIcons.engine,
     keywords: [
@@ -182,7 +182,7 @@ final _catalog = <_SettingSearchEntry>[
   ),
   _SettingSearchEntry(
     title: '手机操控（MCP）',
-    subtitle: 'Shizuku 后台虚拟屏、无障碍双引擎操控与 SafetyGate 支付安全闸门',
+    subtitle: 'Root 特权引擎（免 Shizuku）、后台虚拟屏、无障碍自动恢复与支付安全闸门',
     group: '能力',
     icon: AppIcons.phoneControl,
     keywords: [

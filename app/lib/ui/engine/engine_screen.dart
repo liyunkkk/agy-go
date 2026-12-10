@@ -118,7 +118,7 @@ class _EngineScreenState extends ConsumerState<EngineScreen> {
 
     return AppPage.list(
       title: '本机引擎',
-      subtitle: const Text('直接在本机运行官方 Google Antigravity CLI（免 Root）'),
+      subtitle: const Text('优先通过 Droidspaces 原生 Linux 容器运行官方 agy，支持原生 Bionic 备用'),
       actions: [
         GlassIconButton(
           icon: AppIcons.refresh,
@@ -147,11 +147,9 @@ class _EngineScreenState extends ConsumerState<EngineScreen> {
             tone: tone,
             text: [
               st.abi,
-              switch (st.executionMode) {
-                'proot' => 'PRoot Ubuntu',
-                'droidspaces' => 'Droidspaces (${st.droidspacesContainer})',
-                _ => '原生 Bionic',
-              },
+              st.executionMode == 'droidspaces'
+                  ? 'Droidspaces (${st.droidspacesContainer})'
+                  : '原生 Bionic',
               if (st.installedVersion != null) 'v${st.installedVersion}',
             ].join(' · '),
           ),
@@ -217,7 +215,6 @@ class _EngineScreenState extends ConsumerState<EngineScreen> {
                         label: singleLineLabel(
                           st.installedVersion == null
                               ? switch (settings.localRuntimeMode) {
-                                  LocalRuntimeMode.proot => '安装 PRoot',
                                   LocalRuntimeMode.droidspaces => '安装容器 agy',
                                   LocalRuntimeMode.nativeBionic => '安装 agy',
                                 }
@@ -268,9 +265,8 @@ class _EngineScreenState extends ConsumerState<EngineScreen> {
               tint: 5,
               title: '运行模式',
               segments: const [
-                PillSegment(LocalRuntimeMode.nativeBionic, '原生'),
-                PillSegment(LocalRuntimeMode.proot, 'PRoot'),
                 PillSegment(LocalRuntimeMode.droidspaces, 'Droidspaces'),
+                PillSegment(LocalRuntimeMode.nativeBionic, '原生 Bionic'),
               ],
               selected: settings.localRuntimeMode,
               onChanged: (mode) => unawaited(
@@ -286,17 +282,13 @@ class _EngineScreenState extends ConsumerState<EngineScreen> {
               tint: 0,
               title: '运行环境对比与切换',
               subtitle: switch (settings.localRuntimeMode) {
-                LocalRuntimeMode.proot =>
-                  st.prootInstalled
-                      ? 'Ubuntu 24.04 + GNU bash / apt 已就绪'
-                      : '点击对比或一键下载 PRoot Ubuntu 24.04 容器',
                 LocalRuntimeMode.droidspaces =>
                   st.droidspacesInstalled
                       ? '容器「${st.droidspacesContainer}」原生 Linux 已就绪'
                       : (st.droidspacesError ??
                             '复用本机 Droidspaces 容器（需 Root 授权）'),
                 LocalRuntimeMode.nativeBionic =>
-                  '原生 Android Bionic 直跑（最快最省电），可随时切换',
+                  '原生 Android Bionic 免 Root 极简备用（最快最省电）',
               },
               value: Text(settings.localRuntimeMode.shortLabel),
               onTap: () => unawaited(showRuntimeModePickerSheet(context, ref)),
@@ -413,7 +405,7 @@ class _EngineScreenState extends ConsumerState<EngineScreen> {
                       controller: _dsWorkdirCtrl,
                       decoration: const InputDecoration(
                         labelText: '默认工作区路径（容器内）',
-                        hintText: '/root/workspace',
+                        hintText: '/storage/emulated/0/Download/agy-worker',
                       ),
                     ),
                     const SizedBox(height: 10),

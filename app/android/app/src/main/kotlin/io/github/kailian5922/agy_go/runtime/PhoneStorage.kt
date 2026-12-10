@@ -31,7 +31,7 @@ object PhoneStorage {
     fun hostRoot(): String =
         Environment.getExternalStorageDirectory()?.absolutePath ?: "/storage/emulated/0"
 
-    fun outputDir(): String = "${hostRoot()}/Download/AGY-Go"
+    fun outputDir(): String = "${hostRoot()}/Download/agy-worker"
 
     fun isGranted(context: Context): Boolean {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R && Environment.isExternalStorageManager()) {

@@ -2,6 +2,7 @@ package io.github.kailian5922.agy_go.phone
 
 import android.content.ComponentName
 import android.content.Context
+import io.github.kailian5922.agy_go.runtime.DroidspacesRuntime
 import android.content.Intent
 import android.content.ServiceConnection
 import android.content.pm.PackageManager
@@ -57,8 +58,12 @@ class ShizukuPhoneBridge(private val appContext: Context) {
         val permissionGranted: Boolean,
         val serviceConnected: Boolean,
         val uid: Int?,
+        val rootAvailable: Boolean = false,
+        val rootConnected: Boolean = false,
+        val usingRoot: Boolean = false,
     ) {
-        val ready: Boolean get() = running && permissionGranted
+        val shizukuReady: Boolean get() = running && permissionGranted
+        val ready: Boolean get() = rootAvailable || shizukuReady
     }
 
     private val stateListeners = CopyOnWriteArraySet<() -> Unit>()
@@ -69,6 +74,10 @@ class ShizukuPhoneBridge(private val appContext: Context) {
     @Volatile private var boundService: IRutoControlService? = null
     @Volatile private var activeConnection: ServiceConnection? = null
     @Volatile private var activeServiceArgs: Shizuku.UserServiceArgs? = null
+    @Volatile private var rootProcess: Process? = null
+    @Volatile private var usingRootTransport: Boolean = false
+    @Volatile private var preferRootTransport: Boolean = true
+    @Volatile private var allowShizukuFallback: Boolean = true
     @Volatile private var cachedDisplays: List<DisplayInfoModel> = emptyList()
     @Volatile var lastErrorMessage: String? = null
         private set
@@ -127,26 +136,63 @@ class ShizukuPhoneBridge(private val appContext: Context) {
         }
     }
 
+    fun setTransportPreference(mode: PhoneBackendMode) {
+        when (mode) {
+            PhoneBackendMode.ROOT -> {
+                preferRootTransport = true
+                allowShizukuFallback = false
+            }
+            PhoneBackendMode.SHIZUKU -> {
+                preferRootTransport = false
+                allowShizukuFallback = true
+            }
+            PhoneBackendMode.AUTO -> {
+                preferRootTransport = true
+                allowShizukuFallback = true
+            }
+            PhoneBackendMode.ACCESSIBILITY -> {
+                preferRootTransport = false
+                allowShizukuFallback = false
+            }
+        }
+    }
+
+    fun isRootAvailable(forceRefresh: Boolean = false): Boolean =
+        RootAccessibilityKeeper.isRootAvailable(forceRefresh = forceRefresh)
+
+    fun isPrivilegedReady(mode: PhoneBackendMode = PhoneBackendMode.AUTO): Boolean = when (mode) {
+        PhoneBackendMode.ROOT -> isRootAvailable()
+        PhoneBackendMode.SHIZUKU -> isBinderAlive() && hasPermission()
+        PhoneBackendMode.AUTO -> isRootAvailable() || (isBinderAlive() && hasPermission())
+        PhoneBackendMode.ACCESSIBILITY -> false
+    }
+
     fun status(): Status {
+        val rootAvail = isRootAvailable()
         val installed = isShizukuInstalled()
         val running = isBinderAlive()
         val granted = if (running) hasPermission() else false
-        val uid = if (running) {
-            try {
+        val connected = isServiceAlive()
+        val rootConn = connected && usingRootTransport
+        val uid = when {
+            rootConn -> 0
+            running -> try {
                 Shizuku.getUid()
             } catch (_: Throwable) {
                 null
             }
-        } else {
-            null
+            rootAvail -> 0
+            else -> null
         }
-        val connected = isServiceAlive()
         return Status(
             installed = installed,
             running = running,
             permissionGranted = granted,
             serviceConnected = connected,
             uid = uid,
+            rootAvailable = rootAvail,
+            rootConnected = rootConn,
+            usingRoot = rootConn,
         )
     }
 
@@ -225,8 +271,19 @@ class ShizukuPhoneBridge(private val appContext: Context) {
 
     fun ensureService(timeoutMs: Long = 6_000L): IRutoControlService? {
         if (isServiceAlive()) return boundService
+        if (preferRootTransport && isRootAvailable()) {
+            val rootSvc = ensureRootService(timeoutMs)
+            if (rootSvc != null) return rootSvc
+            if (!allowShizukuFallback) return null
+        }
+        if (!allowShizukuFallback) {
+            if (lastErrorMessage.isNullOrBlank()) {
+                lastErrorMessage = "Root 特权服务未就绪（请在 KernelSU / Magisk 中授权）"
+            }
+            return null
+        }
         if (!isBinderAlive()) {
-            lastErrorMessage = "Shizuku Binder 未连接（请先在 Shizuku 应用中启动服务）"
+            lastErrorMessage = "Root 与 Shizuku 均未就绪（建议授予 Root 权限，或在 Shizuku 中启动服务）"
             return null
         }
         if (!hasPermission()) {
@@ -350,6 +407,117 @@ class ShizukuPhoneBridge(private val appContext: Context) {
         return if (isServiceAlive()) boundService else null
     }
 
+    fun ensureRootService(timeoutMs: Long = 7_000L): IRutoControlService? {
+        if (isServiceAlive() && usingRootTransport) return boundService
+        val isMainThread = try {
+            Looper.myLooper() != null && Looper.myLooper() == Looper.getMainLooper()
+        } catch (_: Throwable) {
+            false
+        }
+        if (isMainThread) return null
+
+        val info = try {
+            appContext.applicationInfo
+        } catch (_: Throwable) {
+            null
+        } ?: return null
+
+        val apkPaths = (listOfNotNull(info.sourceDir) + (info.splitSourceDirs?.toList() ?: emptyList()))
+            .filter { it.startsWith("/") && !it.contains(' ') && !it.contains(':') }
+        if (apkPaths.isEmpty()) {
+            lastErrorMessage = "无法定位 APK 路径以启动 Root 特权服务"
+            return null
+        }
+
+        val handshake = RootRutoProvider.beginHandshake()
+        var proc: Process? = null
+        try {
+            val suBin = DroidspacesRuntime.findSuBinary()
+            val classpath = apkPaths.joinToString(":")
+            val shellCmd = "CLASSPATH=${DroidspacesRuntime.shellQuote(classpath)} " +
+                "exec /system/bin/app_process /system/bin ${RootRutoMain::class.java.name} " +
+                "${DroidspacesRuntime.shellQuote(appContext.packageName)} " +
+                DroidspacesRuntime.shellQuote(handshake.token)
+            val started = ProcessBuilder(suBin, "-c", shellCmd).start()
+            proc = started
+
+            val errTail = StringBuilder()
+            Thread({
+                runCatching {
+                    started.errorStream.bufferedReader(Charsets.UTF_8).use { r ->
+                        while (true) {
+                            val line = r.readLine() ?: break
+                            if (errTail.length < 512) {
+                                if (errTail.isNotEmpty()) errTail.append(" | ")
+                                errTail.append(line.trim())
+                            }
+                        }
+                    }
+                }
+            }, "agy-root-ruto-stderr").apply {
+                isDaemon = true
+                start()
+            }
+            Thread({
+                runCatching {
+                    val buf = ByteArray(1024)
+                    while (started.inputStream.read(buf) >= 0) Unit
+                }
+            }, "agy-root-ruto-stdout").apply {
+                isDaemon = true
+                start()
+            }
+
+            val arrived = try {
+                handshake.latch.await(timeoutMs, TimeUnit.MILLISECONDS)
+            } catch (_: InterruptedException) {
+                Thread.currentThread().interrupt()
+                false
+            }
+            val binder = handshake.binderRef.get()
+            if (!arrived || binder == null || !binder.pingBinder()) {
+                val detail = errTail.toString().takeIf { it.isNotBlank() }
+                lastErrorMessage = if (detail != null) {
+                    "Root 特权引擎启动失败：$detail"
+                } else {
+                    "Root 特权引擎握手超时（请确认已在 KernelSU / Magisk 授予 Root 权限）"
+                }
+                runCatching { started.destroyForcibly() }
+                return null
+            }
+
+            val iface = IRutoControlService.Stub.asInterface(binder)
+            runCatching {
+                binder.linkToDeath(
+                    IBinder.DeathRecipient {
+                        synchronized(bindLock) {
+                            if (boundService?.asBinder() === binder) {
+                                clearBoundServiceLocked()
+                            }
+                        }
+                        notifyStateChanged()
+                    },
+                    0,
+                )
+            }
+            synchronized(bindLock) {
+                stopRootProcessLocked()
+                boundService = iface
+                rootProcess = started
+                usingRootTransport = true
+                lastErrorMessage = null
+            }
+            notifyStateChanged()
+            return iface
+        } catch (t: Throwable) {
+            lastErrorMessage = "Root 特权引擎启动异常：${t.javaClass.simpleName}: ${t.message}"
+            runCatching { proc?.destroyForcibly() }
+            return null
+        } finally {
+            RootRutoProvider.clearHandshake(handshake)
+        }
+    }
+
     fun disconnectService() {
         val pair = synchronized(bindLock) {
             val args = activeServiceArgs
@@ -371,7 +539,22 @@ class ShizukuPhoneBridge(private val appContext: Context) {
         }
     }
 
+    private fun stopRootProcessLocked() {
+        val oldSvc = if (usingRootTransport) boundService else null
+        val oldProc = rootProcess
+        rootProcess = null
+        usingRootTransport = false
+        if (oldSvc != null) {
+            runCatching { oldSvc.destroy() }
+        }
+        if (oldProc != null) {
+            runCatching { oldProc.outputStream.close() }
+            runCatching { oldProc.destroyForcibly() }
+        }
+    }
+
     private fun clearBoundServiceLocked() {
+        stopRootProcessLocked()
         boundService = null
         activeConnection = null
         activeServiceArgs = null
@@ -849,21 +1032,15 @@ class ShizukuPhoneBridge(private val appContext: Context) {
      */
     fun applySelfKeepAlive(disablePhantomProcKiller: Boolean = false): Map<String, Any?> {
         val st = status()
-        if (!st.running || !st.permissionGranted) {
+        if (!st.ready) {
             return mapOf(
                 "ok" to false,
-                "error" to if (!st.installed) {
-                    "尚未安装 Shizuku"
-                } else if (!st.running) {
-                    "Shizuku 服务未启动，请先在 Shizuku App 中启动"
-                } else {
-                    "尚未授予 AGY Go Shizuku 权限"
-                },
+                "error" to "未检测到 Root 权限或已授权的 Shizuku（建议在 KernelSU / Magisk 中授予 Root 权限）",
             )
         }
         val svc = ensureService() ?: return mapOf(
             "ok" to false,
-            "error" to (lastErrorMessage ?: "连接 Shizuku 服务超时"),
+            "error" to (lastErrorMessage ?: "连接 Root / Shizuku 特权服务超时"),
         )
         return try {
             val raw = svc.applyPackageKeepAlive(

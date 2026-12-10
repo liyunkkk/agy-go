@@ -91,6 +91,13 @@
             android:exported="false" />
 
         <provider
+            android:name=".phone.RootRutoProvider"
+            android:authorities="${applicationId}.root_ruto"
+            android:enabled="true"
+            android:exported="true"
+            android:multiprocess="false" />
+
+        <provider
             android:name="rikka.shizuku.ShizukuProvider"
             android:authorities="${applicationId}.shizuku"
             android:enabled="true"

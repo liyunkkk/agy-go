@@ -544,7 +544,7 @@ class _PhoneStoragePageState extends ConsumerState<PhoneStoragePage> {
         SettingsSection(
           title: '挂载开关',
           footer: const Text(
-            '开启后本机原生 Bionic 与 PRoot Ubuntu 都会同步创建「~/手机存储」快捷入口，并在「工作区管理」中允许直接挂载手机存储。',
+            '开启后本机工作区可直接访问「/storage/emulated/0」；在 Droidspaces 容器里同名挂载该目录后，容器与手机文件即可完全互通。',
           ),
           children: [
             SettingsSwitchTile(
@@ -616,11 +616,9 @@ class _PhoneStoragePageState extends ConsumerState<PhoneStoragePage> {
             ),
             InfoRow(
               label: '运行模式',
-              value: switch (st.executionMode) {
-                'proot' => 'PRoot (-b ${storage.hostPath}:${storage.guestPath})',
-                'droidspaces' => 'Droidspaces 原生容器 (${st.droidspacesContainer})',
-                _ => 'Android 原生 Bionic (直通 + ~/手机存储)',
-              },
+              value: st.executionMode == 'droidspaces'
+                  ? 'Droidspaces 原生容器 (${st.droidspacesContainer})'
+                  : 'Android 原生 Bionic (直通 + ~/手机存储)',
             ),
             SettingsTile(
               icon: AppIcons.workspace,
@@ -1981,10 +1979,10 @@ class AboutPage extends ConsumerWidget {
               icon: AppIcons.openLink,
               tint: SettingsHues.help,
               title: 'GitHub 仓库',
-              subtitle: 'Kailian5922/agy-go',
+              subtitle: 'liyunkkk/agy-go',
               onTap: () => unawaited(
                 launchUrl(
-                  Uri.parse('https://github.com/Kailian5922/agy-go'),
+                  Uri.parse('https://github.com/liyunkkk/agy-go'),
                   mode: LaunchMode.externalApplication,
                 ),
               ),

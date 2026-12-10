@@ -7,9 +7,10 @@ import 'chat_state.dart';
 import 'runtime_state.dart';
 
 enum PhoneBackendMode {
-  auto('auto', '自动优先', '优先使用 Shizuku 特权引擎（支持后台虚拟屏与辅助输入法），未授权时回退无障碍'),
-  shizuku('shizuku', '仅 Shizuku', '系统级输入注入、稳定截屏、辅助中文输入法与后台虚拟屏（免开系统无障碍）'),
-  accessibility('accessibility', '仅无障碍', '免 Shizuku 模式，仅通过系统无障碍服务操控主屏幕');
+  auto('auto', '自动优先', '优先使用 Root 特权引擎（免 Shizuku，支持后台虚拟屏与保活），不可用时依次回退 Shizuku 与无障碍'),
+  root('root', 'Root 直连', '直接通过 Root (UID 0) 启动特权操控引擎与后台虚拟屏，完全无需安装或启动 Shizuku'),
+  shizuku('shizuku', 'Shizuku', '通过 Shizuku 特权引擎操控屏幕与虚拟屏（免 Root 备用）'),
+  accessibility('accessibility', '仅无障碍', '仅通过系统无障碍服务操控主屏幕（支持配合 Root 自动防掉线恢复）');
 
   const PhoneBackendMode(this.wire, this.label, this.description);
 
@@ -202,6 +203,10 @@ class PhoneControlState {
     this.enabled = false,
     this.backendMode = PhoneBackendMode.auto,
     this.activeBackend = 'none',
+    this.rootAvailable = false,
+    this.rootServiceConnected = false,
+    this.usingRoot = false,
+    this.autoRestoreAccessibility = true,
     this.shizukuInstalled = false,
     this.shizukuRunning = false,
     this.shizukuPermissionGranted = false,
@@ -227,6 +232,10 @@ class PhoneControlState {
   final bool enabled;
   final PhoneBackendMode backendMode;
   final String activeBackend;
+  final bool rootAvailable;
+  final bool rootServiceConnected;
+  final bool usingRoot;
+  final bool autoRestoreAccessibility;
   final bool shizukuInstalled;
   final bool shizukuRunning;
   final bool shizukuPermissionGranted;
@@ -252,22 +261,32 @@ class PhoneControlState {
 
   bool get shizukuReady => shizukuRunning && shizukuPermissionGranted;
 
+  bool get privilegedReady => rootAvailable || shizukuReady;
+
   bool get backendReady => switch (backendMode) {
+    PhoneBackendMode.root => rootAvailable,
     PhoneBackendMode.shizuku => shizukuReady,
     PhoneBackendMode.accessibility => accessibilityConnected,
     PhoneBackendMode.auto =>
-      activeBackend != 'none' || accessibilityConnected || shizukuReady,
+      activeBackend != 'none' ||
+          rootAvailable ||
+          shizukuReady ||
+          accessibilityConnected,
   };
 
   String get activeBackendLabel => switch (activeBackend) {
+    'root' => 'Root 特权引擎',
     'shizuku' => 'Shizuku 特权引擎',
     'accessibility' => '无障碍服务',
     _ => switch (backendMode) {
+      PhoneBackendMode.root => rootAvailable ? 'Root 特权引擎' : '未就绪',
       PhoneBackendMode.shizuku => shizukuReady ? 'Shizuku 特权引擎' : '未就绪',
       PhoneBackendMode.accessibility =>
         accessibilityConnected ? '无障碍服务' : '未就绪',
       PhoneBackendMode.auto =>
-        shizukuReady
+        rootAvailable
+            ? 'Root 特权引擎'
+            : shizukuReady
             ? 'Shizuku 特权引擎'
             : (accessibilityConnected ? '无障碍服务' : '未就绪'),
     },
@@ -286,6 +305,10 @@ class PhoneControlState {
     bool? enabled,
     PhoneBackendMode? backendMode,
     String? activeBackend,
+    bool? rootAvailable,
+    bool? rootServiceConnected,
+    bool? usingRoot,
+    bool? autoRestoreAccessibility,
     bool? shizukuInstalled,
     bool? shizukuRunning,
     bool? shizukuPermissionGranted,
@@ -311,6 +334,11 @@ class PhoneControlState {
     enabled: enabled ?? this.enabled,
     backendMode: backendMode ?? this.backendMode,
     activeBackend: activeBackend ?? this.activeBackend,
+    rootAvailable: rootAvailable ?? this.rootAvailable,
+    rootServiceConnected: rootServiceConnected ?? this.rootServiceConnected,
+    usingRoot: usingRoot ?? this.usingRoot,
+    autoRestoreAccessibility:
+        autoRestoreAccessibility ?? this.autoRestoreAccessibility,
     shizukuInstalled: shizukuInstalled ?? this.shizukuInstalled,
     shizukuRunning: shizukuRunning ?? this.shizukuRunning,
     shizukuPermissionGranted:
@@ -448,6 +476,63 @@ class PhoneControlController extends Notifier<PhoneControlState> {
       return await _methods.invokeMethod<bool>('openShizukuApp') ?? false;
     } on MissingPluginException {
       return false;
+    }
+  }
+
+  Future<({bool ok, String message})> connectRootPrivileged() async {
+    try {
+      final raw = await _methods.invokeMethod<Map<Object?, Object?>>(
+        'connectRootPrivileged',
+      );
+      await refresh();
+      return (
+        ok: raw?['ok'] == true,
+        message: raw?['message'] as String? ?? '已尝试连接 Root 特权引擎',
+      );
+    } on MissingPluginException {
+      return (ok: false, message: '当前平台不支持 Root 引擎');
+    }
+  }
+
+  Future<void> setAutoRestoreAccessibility(bool enabled) async {
+    try {
+      final raw = await _methods.invokeMethod<Map<Object?, Object?>>(
+        'setAutoRestoreAccessibility',
+        {'enabled': enabled},
+      );
+      if (raw != null && ref.mounted) _applyStatusMap(raw);
+    } on MissingPluginException {
+      state = state.copyWith(autoRestoreAccessibility: enabled);
+    }
+  }
+
+  Future<({bool ok, String message})> restoreAccessibilityNow() async {
+    try {
+      final raw = await _methods.invokeMethod<Map<Object?, Object?>>(
+        'restoreAccessibilityNow',
+      );
+      await refresh();
+      return (
+        ok: raw?['ok'] == true,
+        message: raw?['message'] as String? ?? '已尝试恢复无障碍服务',
+      );
+    } on MissingPluginException {
+      return (ok: false, message: '当前平台不支持 Root 恢复无障碍');
+    }
+  }
+
+  Future<({bool ok, String message})> grantAllPermissionsWithRoot() async {
+    try {
+      final raw = await _methods.invokeMethod<Map<Object?, Object?>>(
+        'grantAllPermissionsWithRoot',
+      );
+      await refresh();
+      return (
+        ok: raw?['ok'] == true,
+        message: raw?['message'] as String? ?? '已完成 Root 静默授权',
+      );
+    } on MissingPluginException {
+      return (ok: false, message: '当前平台不支持 Root 授权');
     }
   }
 
@@ -780,6 +865,10 @@ class PhoneControlController extends Notifier<PhoneControlState> {
       enabled: raw['enabled'] == true,
       backendMode: PhoneBackendMode.parse(raw['backendMode']),
       activeBackend: raw['activeBackend'] as String? ?? state.activeBackend,
+      rootAvailable: raw['rootAvailable'] == true,
+      rootServiceConnected: raw['rootServiceConnected'] == true,
+      usingRoot: raw['usingRoot'] == true,
+      autoRestoreAccessibility: raw['autoRestoreAccessibility'] != false,
       shizukuInstalled: raw['shizukuInstalled'] == true,
       shizukuRunning: raw['shizukuRunning'] == true,
       shizukuPermissionGranted: raw['shizukuPermissionGranted'] == true,

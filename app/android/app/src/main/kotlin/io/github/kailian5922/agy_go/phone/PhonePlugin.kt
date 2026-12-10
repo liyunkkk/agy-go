@@ -211,6 +211,27 @@ class PhonePlugin(
             "openShizukuApp" -> {
                 result.success(controller.openShizukuApp())
             }
+            "connectRootPrivileged" -> {
+                controller.connectRootPrivilegedAsync { res ->
+                    result.success(res)
+                }
+            }
+            "setAutoRestoreAccessibility" -> {
+                val want = call.argument<Boolean>("enabled") ?: false
+                controller.setAutoRestoreAccessibilityAsync(want) { snap ->
+                    result.success(snap)
+                }
+            }
+            "restoreAccessibilityNow" -> {
+                controller.restoreAccessibilityNowAsync { res ->
+                    result.success(res)
+                }
+            }
+            "grantAllPermissionsWithRoot" -> {
+                controller.grantAllPermissionsWithRootAsync { res ->
+                    result.success(res)
+                }
+            }
             "listDisplays" -> {
                 controller.listDisplaysAsync { displays ->
                     result.success(displays)

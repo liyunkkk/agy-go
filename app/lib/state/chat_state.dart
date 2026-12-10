@@ -1225,10 +1225,21 @@ class ChatController extends Notifier<ChatState> {
     final myDraftGen = ++_draftGen;
     state = state.copyWith(isPreparingModels: true, clearModelError: true);
     try {
+      final settings = ref.read(settingsProvider);
+      final runtimeSt = ref.read(localRuntimeProvider).status;
+      final safeCwd = sanitizeLocalWorkspaceCwd(
+        cwd,
+        isLocal: conn.host.isLocal,
+        isDroidspaces:
+            conn.host.isLocal &&
+            (settings.localRuntimeMode == LocalRuntimeMode.droidspaces ||
+                runtimeSt.executionMode == 'droidspaces'),
+        droidspacesWorkdir: settings.droidspacesWorkdir,
+      );
       final mcpServers = _sessionMcpServers(conn);
       final mcpSig = _mcpSignature(mcpServers);
       final handle = await conn.client.newSession(
-        cwd: cwd,
+        cwd: safeCwd,
         mcpServers: mcpServers,
         additionalDirectories: extraDirs,
       );
@@ -1388,19 +1399,30 @@ class ChatController extends Notifier<ChatState> {
     String cwd,
     int gen,
   ) async {
+    final settings = ref.read(settingsProvider);
+    final runtimeSt = ref.read(localRuntimeProvider).status;
+    final effectiveCwd = sanitizeLocalWorkspaceCwd(
+      cwd,
+      isLocal: conn.host.isLocal,
+      isDroidspaces:
+          conn.host.isLocal &&
+          (settings.localRuntimeMode == LocalRuntimeMode.droidspaces ||
+              runtimeSt.executionMode == 'droidspaces'),
+      droidspacesWorkdir: settings.droidspacesWorkdir,
+    );
     final mcpServers = _sessionMcpServers(conn);
     try {
       final AcpSessionHandle handle;
       if (conn.initResult.capabilities.loadSession) {
         handle = await conn.client.loadSession(
           sessionId: sid,
-          cwd: cwd,
+          cwd: effectiveCwd,
           mcpServers: mcpServers,
         );
       } else if (conn.initResult.capabilities.canResumeSession) {
         handle = await conn.client.resumeSession(
           sessionId: sid,
-          cwd: cwd,
+          cwd: effectiveCwd,
           mcpServers: mcpServers,
         );
       } else {
@@ -1418,7 +1440,7 @@ class ChatController extends Notifier<ChatState> {
       }
       state = state.copyWith(
         sessionId: handle.sessionId,
-        sessionCwd: cwd,
+        sessionCwd: effectiveCwd,
         transcript: state.transcript.finishAllStreaming().copyWith(
           modes: handle.modes ?? state.transcript.modes,
           configOptions: handle.configOptions.isNotEmpty

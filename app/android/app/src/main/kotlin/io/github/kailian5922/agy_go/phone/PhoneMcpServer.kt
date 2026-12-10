@@ -1,6 +1,7 @@
 package io.github.kailian5922.agy_go.phone
 
 import android.content.Context
+import io.github.kailian5922.agy_go.runtime.DroidspacesRuntime
 import android.content.Intent
 import android.os.Build
 import android.util.DisplayMetrics
@@ -25,6 +26,7 @@ import kotlin.concurrent.thread
 
 enum class PhoneBackendMode(val wire: String) {
     AUTO("auto"),
+    ROOT("root"),
     SHIZUKU("shizuku"),
     ACCESSIBILITY("accessibility");
 
@@ -530,43 +532,53 @@ class PhoneMcpServer(
 
         val displayId = args.optInt("displayId", 0).coerceAtLeast(0)
         val mode = backendModeProvider()
-        val shizukuReady = shizuku != null && shizuku.isBinderAlive() && shizuku.hasPermission()
+        val privilegedReady = shizuku != null && shizuku.isPrivilegedReady(mode)
         val initialA11y = AgyAccessibilityService.instance
 
-        val requiresShizuku = displayId > 0 || toolName in setOf(
+        val requiresPrivileged = displayId > 0 || toolName in setOf(
             "phone_create_display",
             "phone_list_displays",
             "phone_release_display",
         )
 
         val backend: ActiveBackend = when {
-            toolName == "phone_list_apps" -> ActiveBackend.LOCAL
-            requiresShizuku -> {
+            toolName == "phone_list_apps" || toolName == "phone_shell" -> ActiveBackend.LOCAL
+            requiresPrivileged -> {
                 if (mode == PhoneBackendMode.ACCESSIBILITY) {
                     onAudit(toolName, "当前仅使用无障碍后端，不支持虚拟屏操作", "error")
                     return toolText(
-                        "Virtual display operations require the Shizuku backend. Switch backend mode to Auto or Shizuku in Phone Control settings.",
+                        "Virtual display operations require Root or Shizuku backend. Switch backend mode to Auto, Root, or Shizuku in Phone Control settings.",
                         isError = true,
                     )
                 }
-                if (!shizukuReady) {
-                    onAudit(toolName, "Shizuku 未运行或未授权", "error")
+                if (!privilegedReady) {
+                    onAudit(toolName, "Root / Shizuku 特权引擎未就绪", "error")
                     return toolText(
-                        "Shizuku is not running or not authorized. Ask the user to start Shizuku and grant permission in AGY Go Phone Control settings.",
+                        "Neither Root nor Shizuku privileged engine is ready. Grant Root (recommended) or authorize Shizuku in AGY Go Phone Control settings.",
                         isError = true,
                     )
                 }
                 ActiveBackend.SHIZUKU
             }
             toolName == "phone_launch_app" -> {
-                if (mode != PhoneBackendMode.ACCESSIBILITY && shizukuReady) {
+                if (mode != PhoneBackendMode.ACCESSIBILITY && privilegedReady) {
                     ActiveBackend.SHIZUKU
                 } else {
                     ActiveBackend.LOCAL
                 }
             }
+            mode == PhoneBackendMode.ROOT -> {
+                if (!privilegedReady) {
+                    onAudit(toolName, "Root 特权引擎未授权或未就绪", "error")
+                    return toolText(
+                        "Root backend is selected, but Root access is unavailable. Grant Root permission in KernelSU / Magisk.",
+                        isError = true,
+                    )
+                }
+                ActiveBackend.SHIZUKU
+            }
             mode == PhoneBackendMode.SHIZUKU -> {
-                if (!shizukuReady) {
+                if (!privilegedReady) {
                     onAudit(toolName, "Shizuku 未运行或未授权", "error")
                     return toolText(
                         "Shizuku backend is selected, but Shizuku is not running or not authorized.",
@@ -585,12 +597,12 @@ class PhoneMcpServer(
                 }
                 ActiveBackend.ACCESSIBILITY
             }
-            shizukuReady -> ActiveBackend.SHIZUKU
+            privilegedReady -> ActiveBackend.SHIZUKU
             initialA11y != null -> ActiveBackend.ACCESSIBILITY
             else -> {
-                onAudit(toolName, "Shizuku 与无障碍服务均未就绪", "error")
+                onAudit(toolName, "Root / Shizuku 与无障碍服务均未就绪", "error")
                 return toolText(
-                    "Neither Shizuku nor AGY Go Accessibility Service is ready. Ask the user to authorize Shizuku (recommended) or enable Accessibility in Phone Control settings.",
+                    "Neither Root, Shizuku, nor AGY Go Accessibility Service is ready. Grant Root (recommended) or enable Accessibility in Phone Control settings.",
                     isError = true,
                 )
             }
@@ -610,7 +622,7 @@ class PhoneMcpServer(
         }
 
         val fgPkg = when {
-            toolName in setOf("phone_list_apps", "phone_list_displays", "phone_create_display") -> null
+            toolName in setOf("phone_list_apps", "phone_list_displays", "phone_create_display", "phone_shell") -> null
             displayId == 0 && initialA11y != null -> initialA11y.foregroundPackage()
             backend == ActiveBackend.SHIZUKU -> shizuku?.getForegroundPackage(displayId)
             else -> initialA11y?.foregroundPackage()
@@ -658,6 +670,7 @@ class PhoneMcpServer(
                 "phone_list_displays",
                 "phone_create_display",
                 "phone_release_display",
+                "phone_shell",
             )
             if (!skipSnippet) {
                 if (displayId == 0 && initialA11y != null) {
@@ -709,11 +722,11 @@ class PhoneMcpServer(
             onAudit(toolName, "无障碍服务在确认期间已断开", "error")
             return toolText("AGY Go Accessibility Service disconnected before execution.", isError = true)
         }
-        if (backend == ActiveBackend.SHIZUKU && (shizuku == null || !shizuku.isBinderAlive() || !shizuku.hasPermission())) {
-            onAudit(toolName, "Shizuku 服务在确认期间已断开", "error")
-            return toolText("Shizuku disconnected before execution.", isError = true)
+        if (backend == ActiveBackend.SHIZUKU && (shizuku == null || !shizuku.isPrivilegedReady(mode))) {
+            onAudit(toolName, "Root / Shizuku 特权服务在确认期间已断开", "error")
+            return toolText("Privileged phone control service disconnected before execution.", isError = true)
         }
-        if (toolName !in setOf("phone_list_apps", "phone_launch_app", "phone_list_displays", "phone_create_display", "phone_release_display")) {
+        if (toolName !in setOf("phone_list_apps", "phone_launch_app", "phone_list_displays", "phone_create_display", "phone_release_display", "phone_shell")) {
             val postFgPkg = when {
                 displayId == 0 && svc != null -> svc.foregroundPackage()
                 backend == ActiveBackend.SHIZUKU -> shizuku?.getForegroundPackage(displayId)
@@ -734,7 +747,7 @@ class PhoneMcpServer(
         return try {
             val out = when (toolName) {
                 "phone_get_screen" -> {
-                    if (displayId == 0 && svc != null && mode != PhoneBackendMode.SHIZUKU) {
+                    if (displayId == 0 && svc != null && mode != PhoneBackendMode.SHIZUKU && mode != PhoneBackendMode.ROOT) {
                         val tree = svc.readScreenTree()
                         tree.put("displayId", 0)
                         tree.put("backend", if (backend == ActiveBackend.SHIZUKU) "shizuku+accessibility" else "accessibility")
@@ -1025,6 +1038,17 @@ class PhoneMcpServer(
                         )
                     }
                 }
+                "phone_shell" -> {
+                    val command = args.optStringSafe("command", "").trim()
+                    val timeoutSec = args.optInt("timeoutSec", 10).coerceIn(1, 30).toLong()
+                    if (command.isEmpty()) {
+                        toolText("command is required.", isError = true)
+                    } else if (!RootAccessibilityKeeper.isRootAvailable()) {
+                        toolText("Root access is unavailable on this Android host (grant Root in KernelSU / Magisk).", isError = true)
+                    } else {
+                        executeHostRootShell(command, timeoutSec)
+                    }
+                }
                 else -> toolText("Unknown phone tool: $toolName", isError = true)
             }
             onAudit(toolName, summary, if (out.optBoolean("isError")) "failed" else "ok")
@@ -1066,6 +1090,7 @@ class PhoneMcpServer(
             "phone_list_displays" -> "列出可用屏幕与虚拟屏"
             "phone_create_display" -> "创建后台虚拟屏幕"
             "phone_release_display" -> "销毁虚拟屏幕 #$displayId"
+            "phone_shell" -> "宿主机 Root 命令：${args.optStringSafe("command", "").take(64)}"
             else -> name
         }
     }
@@ -1214,11 +1239,73 @@ class PhoneMcpServer(
         put(
             toolDef(
                 "phone_release_display",
-                "Release a background virtual display previously created with phone_create_display (requires Shizuku).",
+                "Release a background virtual display previously created with phone_create_display (requires Root or Shizuku).",
                 JSONObject().put("displayId", displayIdProp),
                 listOf("displayId"),
             ),
         )
+        put(
+            toolDef(
+                "phone_shell",
+                "Execute a command directly on the Android host with Root (su) privileges (e.g. dumpsys, pm, am, settings). Protected by SafetyGate.",
+                JSONObject()
+                    .put("command", JSONObject().put("type", "string").put("description", "Shell command to execute on the Android host via su -c."))
+                    .put("timeoutSec", JSONObject().put("type", "integer").put("description", "Timeout in seconds (1..30, default 10).")),
+                listOf("command"),
+            ),
+        )
+    }
+
+    private fun executeHostRootShell(command: String, timeoutSec: Long): JSONObject {
+        var proc: Process? = null
+        return try {
+            val suBin = DroidspacesRuntime.findSuBinary()
+            proc = ProcessBuilder(suBin, "-c", command).redirectErrorStream(true).start()
+            runCatching { proc.outputStream.close() }
+            val out = StringBuilder()
+            val maxChars = 32 * 1024
+            val reader = Thread({
+                runCatching {
+                    proc.inputStream.bufferedReader(Charsets.UTF_8).use { r ->
+                        val buf = CharArray(2048)
+                        while (true) {
+                            val n = r.read(buf)
+                            if (n < 0) break
+                            if (out.length < maxChars) {
+                                val take = (maxChars - out.length).coerceAtMost(n)
+                                out.append(buf, 0, take)
+                            }
+                        }
+                    }
+                }
+            }, "agy-phone-shell-read").apply {
+                isDaemon = true
+                start()
+            }
+            val finished = proc.waitFor(timeoutSec, TimeUnit.SECONDS)
+            if (!finished) {
+                proc.destroyForcibly()
+                runCatching { proc.inputStream.close() }
+                reader.join(500)
+                return toolText("Host root shell timed out after ${timeoutSec}s.
+$out", isError = true)
+            }
+            reader.join(1000)
+            val code = proc.exitValue()
+            val payload = JSONObject()
+                .put("exitCode", code)
+                .put("output", out.toString())
+            toolText(payload.toString(), isError = code != 0)
+        } catch (t: Throwable) {
+            runCatching { proc?.destroyForcibly() }
+            toolText("Host root shell failed: ${t.message ?: t.javaClass.simpleName}", isError = true)
+        } finally {
+            proc?.let { p ->
+                runCatching { p.inputStream.close() }
+                runCatching { p.errorStream.close() }
+                runCatching { p.outputStream.close() }
+            }
+        }
     }
 
     private fun toolDef(
@@ -1390,6 +1477,7 @@ class PhoneMcpServer(
             "phone_list_displays",
             "phone_create_display",
             "phone_release_display",
+            "phone_shell",
         )
 
         internal fun isAllowedOrigin(origin: String?): Boolean {

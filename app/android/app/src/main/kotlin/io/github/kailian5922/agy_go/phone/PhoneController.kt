@@ -58,6 +58,10 @@ class PhoneController private constructor(private val appContext: Context) {
         PhoneBackendMode.parse(prefs.getString(KEY_BACKEND_MODE, null))
         private set
 
+    @Volatile var autoRestoreAccessibility: Boolean =
+        prefs.getBoolean(KEY_AUTO_RESTORE_A11Y, true)
+        private set
+
     val shizuku = ShizukuPhoneBridge(appContext)
 
     val safetyGate = SafetyGate(
@@ -114,7 +118,11 @@ class PhoneController private constructor(private val appContext: Context) {
     )
 
     init {
+        shizuku.setTransportPreference(backendMode)
         AgyAccessibilityService.addStateListener {
+            if (!AgyAccessibilityService.isRunning() && autoRestoreAccessibility) {
+                triggerAutoRestoreAccessibilityAsync()
+            }
             emitStatus()
         }
         shizuku.addStateListener {
@@ -123,15 +131,96 @@ class PhoneController private constructor(private val appContext: Context) {
         }
         // Restore live server + config on background worker to avoid main-thread disk/socket I/O.
         worker.execute {
+            if (autoRestoreAccessibility && !AgyAccessibilityService.isRunning() && RootAccessibilityKeeper.isRootAvailable()) {
+                RootAccessibilityKeeper.restoreAccessibility(appContext, respectCooldown = true)
+            }
             if (enabled) {
                 ensureStartedAndSynced()
-                if (backendMode != PhoneBackendMode.ACCESSIBILITY && shizuku.status().ready) {
+                if (backendMode != PhoneBackendMode.ACCESSIBILITY && shizuku.isPrivilegedReady(backendMode)) {
                     shizuku.ensureService()
                 }
             } else {
                 writePhoneMcpConfig(installer.homeDir, url = null, token = null, register = false)
             }
             emitStatus()
+        }
+    }
+
+    private fun triggerAutoRestoreAccessibilityAsync() {
+        worker.execute {
+            if (!autoRestoreAccessibility || AgyAccessibilityService.isRunning()) return@execute
+            if (!RootAccessibilityKeeper.isRootAvailable()) return@execute
+            val (ok, _) = RootAccessibilityKeeper.restoreAccessibility(
+                appContext,
+                forceRebind = AgyAccessibilityService.isEnabledInSettings(appContext),
+                respectCooldown = true,
+            )
+            if (ok) emitStatus()
+        }
+    }
+
+    fun setAutoRestoreAccessibilityAsync(want: Boolean, callback: (Map<String, Any?>) -> Unit) {
+        worker.execute {
+            synchronized(this) {
+                autoRestoreAccessibility = want
+                prefs.edit().putBoolean(KEY_AUTO_RESTORE_A11Y, want).apply()
+            }
+            if (want && !AgyAccessibilityService.isRunning() && RootAccessibilityKeeper.isRootAvailable()) {
+                RootAccessibilityKeeper.restoreAccessibility(
+                    appContext,
+                    forceRebind = AgyAccessibilityService.isEnabledInSettings(appContext),
+                    respectCooldown = false,
+                )
+            }
+            val snap = statusSnapshot()
+            emitStatus()
+            mainHandler.post { callback(snap) }
+        }
+    }
+
+    fun restoreAccessibilityNowAsync(callback: (Map<String, Any?>) -> Unit) {
+        worker.execute {
+            RootAccessibilityKeeper.invalidateRootCache()
+            val (ok, msg) = RootAccessibilityKeeper.restoreAccessibility(
+                appContext,
+                forceRebind = true,
+                respectCooldown = false,
+            )
+            emitStatus()
+            mainHandler.post {
+                callback(mapOf("ok" to ok, "message" to msg))
+            }
+        }
+    }
+
+    fun grantAllPermissionsWithRootAsync(callback: (Map<String, Any?>) -> Unit) {
+        worker.execute {
+            val res = RootAccessibilityKeeper.grantAllSystemPermissions(appContext)
+            emitStatus()
+            mainHandler.post { callback(res) }
+        }
+    }
+
+    fun connectRootPrivilegedAsync(callback: (Map<String, Any?>) -> Unit) {
+        worker.execute {
+            RootAccessibilityKeeper.invalidateRootCache()
+            val avail = shizuku.isRootAvailable(forceRefresh = true)
+            if (!avail) {
+                emitStatus()
+                mainHandler.post {
+                    callback(mapOf("ok" to false, "message" to "未获取到 Root 权限，请在 KernelSU / Magisk 中授权"))
+                }
+                return@execute
+            }
+            val svc = shizuku.ensureRootService()
+            emitStatus()
+            val ok = svc != null
+            val msg = if (ok) {
+                "Root 特权引擎已连接（UID 0，无需 Shizuku）"
+            } else {
+                shizuku.lastErrorMessage ?: "连接 Root 特权引擎失败"
+            }
+            mainHandler.post { callback(mapOf("ok" to ok, "message" to msg)) }
         }
     }
 
@@ -281,7 +370,7 @@ class PhoneController private constructor(private val appContext: Context) {
             prefs.edit().putBoolean(KEY_ENABLED, want).apply()
             if (want) {
                 ensureStartedAndSynced()
-                backendMode != PhoneBackendMode.ACCESSIBILITY && shizuku.status().ready
+                backendMode != PhoneBackendMode.ACCESSIBILITY && shizuku.isPrivilegedReady(backendMode)
             } else {
                 safetyGate.emergencyStop()
                 cancelAllApprovalNotifications()
@@ -323,11 +412,19 @@ class PhoneController private constructor(private val appContext: Context) {
     fun setBackendModeAsync(rawMode: String?, callback: (Map<String, Any?>) -> Unit) {
         worker.execute {
             val parsed = PhoneBackendMode.parse(rawMode)
-            synchronized(this) {
+            val prevMode = synchronized(this) {
+                val old = backendMode
                 backendMode = parsed
                 prefs.edit().putString(KEY_BACKEND_MODE, parsed.wire).apply()
+                old
             }
-            if (enabled && parsed != PhoneBackendMode.ACCESSIBILITY && shizuku.status().ready) {
+            shizuku.setTransportPreference(parsed)
+            if (prevMode != parsed &&
+                (parsed == PhoneBackendMode.ROOT || parsed == PhoneBackendMode.SHIZUKU)
+            ) {
+                shizuku.disconnectService()
+            }
+            if (enabled && parsed != PhoneBackendMode.ACCESSIBILITY && shizuku.isPrivilegedReady(parsed)) {
                 shizuku.ensureService()
             }
             val snap = statusSnapshot()
@@ -457,15 +554,24 @@ class PhoneController private constructor(private val appContext: Context) {
     fun getAuditLog(): List<Map<String, Any?>> = synchronized(auditLog) { auditLog.toList() }
 
     fun refreshStatus(): Map<String, Any?> {
+        if (autoRestoreAccessibility && !AgyAccessibilityService.isRunning()) {
+            triggerAutoRestoreAccessibilityAsync()
+        }
         val snap = statusSnapshot()
         emit(mapOf("type" to "status", "status" to snap))
         return snap
     }
 
-    private fun resolveActiveBackend(shizukuReady: Boolean, a11yRunning: Boolean): String = when (backendMode) {
+    private fun resolveActiveBackend(
+        rootReady: Boolean,
+        shizukuReady: Boolean,
+        a11yRunning: Boolean,
+    ): String = when (backendMode) {
+        PhoneBackendMode.ROOT -> if (rootReady) "root" else "none"
         PhoneBackendMode.SHIZUKU -> if (shizukuReady) "shizuku" else "none"
         PhoneBackendMode.ACCESSIBILITY -> if (a11yRunning) "accessibility" else "none"
         PhoneBackendMode.AUTO -> when {
+            rootReady -> "root"
             shizukuReady -> "shizuku"
             a11yRunning -> "accessibility"
             else -> "none"
@@ -478,12 +584,13 @@ class PhoneController private constructor(private val appContext: Context) {
             val a11yEnabledInSettings = AgyAccessibilityService.isEnabledInSettings(appContext)
             val restricted = AgyAccessibilityService.readRestrictedSettings(appContext)
             var shizukuStatus = shizuku.status()
-            if (enabled && backendMode != PhoneBackendMode.ACCESSIBILITY && shizukuStatus.ready && !shizukuStatus.serviceConnected) {
+            if (enabled && backendMode != PhoneBackendMode.ACCESSIBILITY && shizuku.isPrivilegedReady(backendMode) && !shizukuStatus.serviceConnected) {
                 shizuku.ensureService()
                 shizukuStatus = shizuku.status()
             }
-            val shizukuReady = shizukuStatus.ready && shizukuStatus.serviceConnected
-            val activeBackend = resolveActiveBackend(shizukuReady, a11yRunning)
+            val rootReady = shizukuStatus.rootAvailable && shizukuStatus.rootConnected
+            val shizukuReady = shizukuStatus.shizukuReady && shizukuStatus.serviceConnected && !shizukuStatus.usingRoot
+            val activeBackend = resolveActiveBackend(rootReady, shizukuReady, a11yRunning)
 
             val (probeOk, probeDetail) = if (enabled) {
                 if (mcpServer.port <= 0) {
@@ -507,7 +614,7 @@ class PhoneController private constructor(private val appContext: Context) {
                 false
             }
             val screenCheckOk = when (activeBackend) {
-                "shizuku" -> shizuku.listDisplays().isNotEmpty()
+                "root", "shizuku" -> shizuku.listDisplays().isNotEmpty()
                 "accessibility" -> try {
                     AgyAccessibilityService.instance?.readScreenTree(maxNodes = 16) != null
                 } catch (_: Throwable) {
@@ -532,9 +639,22 @@ class PhoneController private constructor(private val appContext: Context) {
                 !backendReady && (restricted == AgyAccessibilityService.RESTRICTED_GUARDED || restricted == AgyAccessibilityService.RESTRICTED_ACKNOWLEDGED) ->
                     "无障碍受 Android 受限设置拦截；建议授权 Shizuku，或在「应用信息 › ⋮」允许受限设置"
                 !backendReady -> "本地 MCP 已就绪，请授权 Shizuku（推荐，支持虚拟屏）或开启无障碍服务"
-                !mcpServer.clientInitialized ->
-                    "操控后端（${if (activeBackend == "shizuku") "Shizuku 特权引擎" else "无障碍服务"}）与本地 MCP 均正常；如当前对话看不到工具，请点击「重载本机引擎立即接入」"
-                else -> "全部正常：${if (activeBackend == "shizuku") "Shizuku 特权引擎（支持虚拟屏后台操控）" else "无障碍服务"} + 本地 MCP + agy 均已就绪"
+                !mcpServer.clientInitialized -> {
+                    val label = when (activeBackend) {
+                        "root" -> "Root 特权引擎"
+                        "shizuku" -> "Shizuku 特权引擎"
+                        else -> "无障碍服务"
+                    }
+                    "操控后端（$label）与本地 MCP 均正常；如当前对话看不到工具，请点击「重载本机引擎立即接入」"
+                }
+                else -> {
+                    val label = when (activeBackend) {
+                        "root" -> "Root 特权引擎（免 Shizuku · 支持虚拟屏）"
+                        "shizuku" -> "Shizuku 特权引擎（支持虚拟屏后台操控）"
+                        else -> "无障碍服务"
+                    }
+                    "全部正常：$label + 本地 MCP + agy 均已就绪"
+                }
             }
 
             val report = mapOf(
@@ -563,7 +683,11 @@ class PhoneController private constructor(private val appContext: Context) {
         val port = mcpServer.port
         val a11yRunning = AgyAccessibilityService.isRunning()
         val shizukuStatus = shizuku.status()
-        val activeBackend = resolveActiveBackend(shizukuStatus.ready, a11yRunning)
+        val activeBackend = resolveActiveBackend(
+            rootReady = shizukuStatus.rootAvailable,
+            shizukuReady = shizukuStatus.shizukuReady,
+            a11yRunning = a11yRunning,
+        )
         val managedDisplays = if (shizukuStatus.serviceConnected) {
             shizuku.cachedManagedDisplays().map { it.toMap() }
         } else {
@@ -576,6 +700,10 @@ class PhoneController private constructor(private val appContext: Context) {
             "shizukuInstalled" to shizukuStatus.installed,
             "shizukuRunning" to shizukuStatus.running,
             "shizukuPermissionGranted" to shizukuStatus.permissionGranted,
+            "rootAvailable" to shizukuStatus.rootAvailable,
+            "rootServiceConnected" to shizukuStatus.rootConnected,
+            "usingRoot" to shizukuStatus.usingRoot,
+            "autoRestoreAccessibility" to autoRestoreAccessibility,
             "shizukuServiceConnected" to shizukuStatus.serviceConnected,
             "shizukuUid" to shizukuStatus.uid,
             "virtualDisplays" to managedDisplays,
@@ -612,6 +740,7 @@ class PhoneController private constructor(private val appContext: Context) {
         private const val KEY_ENABLED = "enabled"
         private const val KEY_SAFETY_MODE = "safety_mode"
         private const val KEY_BACKEND_MODE = "backend_mode"
+        private const val KEY_AUTO_RESTORE_A11Y = "auto_restore_accessibility"
         private const val APPROVAL_CHANNEL_ID = "agy_phone_approval"
         private const val APPROVAL_NOTIF_BASE = 42000
 
