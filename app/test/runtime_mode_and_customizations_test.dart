@@ -47,6 +47,10 @@ void main() {
     test('LocalRuntimeMode parses and persists choice in SettingsController', () async {
       expect(LocalRuntimeMode.parse('proot'), LocalRuntimeMode.proot);
       expect(
+        LocalRuntimeMode.parse('droidspaces'),
+        LocalRuntimeMode.droidspaces,
+      );
+      expect(
         LocalRuntimeMode.parse('native_bionic'),
         LocalRuntimeMode.nativeBionic,
       );
@@ -80,7 +84,7 @@ void main() {
     testWidgets(
       'First launch on Android presents Native vs PRoot picker sheet and persists selection',
       (tester) async {
-        var preferProot = false;
+        var runtimeMode = 'native_bionic';
         final installedModes = <String>[];
         const runtimeChannel = MethodChannel('agy/runtime');
         TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
@@ -95,15 +99,25 @@ void main() {
                     'prootSupported': true,
                     'prootInstalled': false,
                     'prootAvailable': false,
-                    'preferProot': preferProot,
-                    'executionMode': preferProot ? 'proot' : 'native_bionic',
+                    'droidspacesSupported': true,
+                    'droidspacesAvailable': false,
+                    'droidspacesInstalled': false,
+                    'preferProot': runtimeMode == 'proot',
+                    'runtimeMode': runtimeMode,
+                    'executionMode': runtimeMode,
                   };
                 case 'getLogs':
                   return const <String>[];
                 case 'storageStatus':
                   return const <String, Object?>{};
                 case 'setPreferProot':
-                  preferProot = (call.arguments as Map)['enabled'] == true;
+                  runtimeMode = (call.arguments as Map)['enabled'] == true
+                      ? 'proot'
+                      : 'native_bionic';
+                  return null;
+                case 'setRuntimeMode':
+                  runtimeMode =
+                      (call.arguments as Map)['mode'] as String? ?? 'native_bionic';
                   return null;
                 case 'install':
                   final mode = (call.arguments as Map?)?['mode'] as String?;
@@ -177,7 +191,7 @@ void main() {
         await tester.pump(const Duration(milliseconds: 500));
         await tester.pump();
 
-        expect(preferProot, isTrue);
+        expect(runtimeMode, 'proot');
         expect(installedModes, isEmpty);
         expect(find.text('一键安装 PRoot Ubuntu + agy'), findsOneWidget);
 

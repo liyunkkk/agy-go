@@ -39,6 +39,8 @@ class AgyRemoteControlProcess(
     private val phoneStorageMounted: Boolean,
     private val extraWorkspaceBinds: List<String>,
     private val initialWorkingDir: String? = null,
+    private val useDroidspaces: Boolean = false,
+    private val droidspacesConfig: DroidspacesRuntime.Config = DroidspacesRuntime.Config(),
     private val listener: Listener,
 ) {
     interface Listener {
@@ -60,7 +62,11 @@ class AgyRemoteControlProcess(
     @Volatile private var lastImmediateWarning: String? = null
     private val readyEmitted = AtomicBoolean(false)
 
-    var executionMode: String = if (useProot) "proot" else "native_bionic"
+    var executionMode: String = when {
+        useDroidspaces -> DroidspacesRuntime.MODE_DROIDSPACES
+        useProot -> "proot"
+        else -> "native_bionic"
+    }
         private set
 
     fun start() {
@@ -178,6 +184,32 @@ class AgyRemoteControlProcess(
     }
 
     private fun buildCommand(): List<String> {
+        if (useDroidspaces) {
+            executionMode = DroidspacesRuntime.MODE_DROIDSPACES
+            DroidspacesRuntime.syncHomeConfigToContainer(
+                config = droidspacesConfig,
+                homeDir = installer.homeDir,
+            )
+            val guestEnv = LinkedHashMap<String, String>()
+            guestEnv["NO_BROWSER"] = "1"
+            if (phoneStorageMounted) {
+                guestEnv["AGY_PHONE_STORAGE"] = PhoneStorage.hostRoot()
+            }
+            for ((k, v) in AgyAuthHelper.environmentOverrides(authConfig)) {
+                guestEnv[k] = v
+            }
+            return DroidspacesRuntime.buildRunCommand(
+                config = droidspacesConfig,
+                guestWorkDir = initialWorkingDir,
+                guestEnv = guestEnv,
+                forwardStdin = false,
+                guestArgs = listOf(
+                    droidspacesConfig.effectiveAgyPath,
+                    "remote-control",
+                    "serve",
+                ),
+            )
+        }
         if (useProot && installer.isProotAvailable()) {
             executionMode = "proot"
             val guestCwd = AgyProcess.resolveProotGuestWorkdir(

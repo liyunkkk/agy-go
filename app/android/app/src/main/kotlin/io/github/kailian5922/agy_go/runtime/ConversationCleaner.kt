@@ -68,11 +68,13 @@ object ConversationCleaner {
         excludeIds: Set<String> = emptySet(),
         knownNonEmptyIds: Set<String> = emptySet(),
         extraCandidateIds: Set<String> = emptySet(),
+        useDroidspaces: Boolean = false,
+        droidspacesConfig: DroidspacesRuntime.Config = DroidspacesRuntime.Config(),
     ): ScanResult {
         val cliDataDirs = dataDirsFor(installer.homeDir)
-        val canRunCli = canRunCli(installer, useProot)
+        val canRunCli = useDroidspaces || canRunCli(installer, useProot)
         val cliListed = if (canRunCli) {
-            runCliList(context, installer, authConfig, useProot)
+            runCliList(context, installer, authConfig, useProot, useDroidspaces, droidspacesConfig)
         } else {
             emptyList()
         }
@@ -101,6 +103,8 @@ object ConversationCleaner {
         useProot: Boolean,
         sessionIds: List<String>,
         onlyEmpty: Boolean,
+        useDroidspaces: Boolean = false,
+        droidspacesConfig: DroidspacesRuntime.Config = DroidspacesRuntime.Config(),
     ): CleanResult {
         val validIds = sessionIds
             .map { it.trim() }
@@ -145,7 +149,7 @@ object ConversationCleaner {
         // Run official `agy conversations clean -y <ids...>` in bounded batches.
         var lastExit = 0
         val outBuf = StringBuilder()
-        val cliReady = canRunCli(installer, useProot)
+        val cliReady = useDroidspaces || canRunCli(installer, useProot)
         if (cliReady) {
             for (batch in targetIds.chunked(40)) {
                 val (code, out) = runCliCleanBatch(
@@ -154,6 +158,8 @@ object ConversationCleaner {
                     authConfig = authConfig,
                     useProot = useProot,
                     ids = batch,
+                    useDroidspaces = useDroidspaces,
+                    droidspacesConfig = droidspacesConfig,
                 )
                 lastExit = code
                 if (out.isNotBlank()) {
@@ -1017,6 +1023,8 @@ object ConversationCleaner {
         installer: AgyInstaller,
         authConfig: AgyAuthHelper.AuthConfig,
         useProot: Boolean,
+        useDroidspaces: Boolean = false,
+        droidspacesConfig: DroidspacesRuntime.Config = DroidspacesRuntime.Config(),
     ): List<CliListedConversation> {
         val (code, out) = runCliCommand(
             context = context,
@@ -1025,6 +1033,8 @@ object ConversationCleaner {
             useProot = useProot,
             args = listOf("conversations", "list", "--limit", "0"),
             timeoutSec = 15L,
+            useDroidspaces = useDroidspaces,
+            droidspacesConfig = droidspacesConfig,
         )
         if (code != 0 || out.isBlank()) return emptyList()
         return parseCliConversationsList(out)
@@ -1036,6 +1046,8 @@ object ConversationCleaner {
         authConfig: AgyAuthHelper.AuthConfig,
         useProot: Boolean,
         ids: List<String>,
+        useDroidspaces: Boolean = false,
+        droidspacesConfig: DroidspacesRuntime.Config = DroidspacesRuntime.Config(),
     ): Pair<Int, String> = runCliCommand(
         context = context,
         installer = installer,
@@ -1048,6 +1060,8 @@ object ConversationCleaner {
             addAll(ids)
         },
         timeoutSec = 25L,
+        useDroidspaces = useDroidspaces,
+        droidspacesConfig = droidspacesConfig,
     )
 
     private fun runCliCommand(
@@ -1057,8 +1071,25 @@ object ConversationCleaner {
         useProot: Boolean,
         args: List<String>,
         timeoutSec: Long,
+        useDroidspaces: Boolean = false,
+        droidspacesConfig: DroidspacesRuntime.Config = DroidspacesRuntime.Config(),
     ): Pair<Int, String> {
-        val cmd = if (useProot) {
+        val cmd = if (useDroidspaces) {
+            val guestEnv = LinkedHashMap<String, String>()
+            guestEnv["NO_BROWSER"] = "1"
+            for ((k, v) in AgyAuthHelper.environmentOverrides(authConfig)) {
+                guestEnv[k] = v
+            }
+            DroidspacesRuntime.buildRunCommand(
+                config = droidspacesConfig,
+                guestEnv = guestEnv,
+                forwardStdin = false,
+                guestArgs = buildList {
+                    add(droidspacesConfig.effectiveAgyPath)
+                    addAll(args)
+                },
+            )
+        } else if (useProot) {
             AgyProcess.buildProotCommand(
                 installer = installer,
                 guestWorkDir = "/root/workspace",

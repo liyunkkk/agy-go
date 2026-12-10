@@ -114,6 +114,47 @@ class RuntimeChannel {
     }
   }
 
+  Future<void> setRuntimeMode(String mode) async {
+    try {
+      await _methods.invokeMethod<void>('setRuntimeMode', {'mode': mode});
+    } on MissingPluginException {
+      // Non-Android desktop/test environments.
+    }
+  }
+
+  Future<void> setDroidspacesConfig({
+    required String containerName,
+    required String user,
+    required String binaryPath,
+    required String agyPath,
+    required String workdir,
+  }) async {
+    try {
+      await _methods.invokeMethod<void>('setDroidspacesConfig', {
+        'containerName': containerName,
+        'user': user,
+        'binaryPath': binaryPath,
+        'agyPath': agyPath,
+        'workdir': workdir,
+      });
+    } on MissingPluginException {
+      // Non-Android desktop/test environments.
+    }
+  }
+
+  Future<DroidspacesProbeResult> listDroidspacesContainers() async {
+    try {
+      final raw = await _methods.invokeMethod<Map<Object?, Object?>>(
+        'listDroidspacesContainers',
+      );
+      return DroidspacesProbeResult.fromMap(raw ?? const {});
+    } on MissingPluginException {
+      return const DroidspacesProbeResult(
+        error: 'Droidspaces 仅支持在已 Root 的 Android 设备上运行。',
+      );
+    }
+  }
+
   Future<PhoneStorageStatus> storageStatus() async {
     try {
       final raw = await _methods.invokeMethod<Map<Object?, Object?>>('storageStatus');

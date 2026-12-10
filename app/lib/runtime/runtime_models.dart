@@ -102,6 +102,86 @@ class PhoneStorageStatus {
   );
 }
 
+class DroidspacesContainerInfo {
+  const DroidspacesContainerInfo({
+    required this.name,
+    this.os = '',
+    this.ip = '',
+    this.pid = 0,
+    this.uptime = '',
+    this.ramUsedKb = 0,
+  });
+
+  factory DroidspacesContainerInfo.fromMap(Map<Object?, Object?> raw) =>
+      DroidspacesContainerInfo(
+        name: raw['name'] as String? ?? '',
+        os: raw['os'] as String? ?? '',
+        ip: raw['ip'] as String? ?? '',
+        pid: (raw['pid'] as num?)?.toInt() ?? 0,
+        uptime: raw['uptime'] as String? ?? '',
+        ramUsedKb: (raw['ramUsedKb'] as num?)?.toInt() ?? 0,
+      );
+
+  final String name;
+  final String os;
+  final String ip;
+  final int pid;
+  final String uptime;
+  final int ramUsedKb;
+
+  String get ramLabel =>
+      ramUsedKb > 0 ? '${(ramUsedKb / 1024).round()} MB' : '';
+}
+
+class DroidspacesProbeResult {
+  const DroidspacesProbeResult({
+    this.suAvailable = false,
+    this.binaryFound = false,
+    this.containers = const [],
+    this.containerName = 'ubuntu',
+    this.containerRunning = false,
+    this.agyInstalled = false,
+    this.agyVersion,
+    this.agyResolvedPath,
+    this.oauthLoggedIn = false,
+    this.error,
+  });
+
+  factory DroidspacesProbeResult.fromMap(Map<Object?, Object?> raw) {
+    final rawList = raw['containers'];
+    final containers = rawList is List
+        ? rawList
+              .whereType<Map<Object?, Object?>>()
+              .map(DroidspacesContainerInfo.fromMap)
+              .where((c) => c.name.isNotEmpty)
+              .toList()
+        : const <DroidspacesContainerInfo>[];
+    return DroidspacesProbeResult(
+      suAvailable: raw['suAvailable'] == true,
+      binaryFound: raw['binaryFound'] == true,
+      containers: containers,
+      containerName: raw['containerName'] as String? ?? 'ubuntu',
+      containerRunning: raw['containerRunning'] == true,
+      agyInstalled: raw['agyInstalled'] == true,
+      agyVersion: raw['agyVersion'] as String?,
+      agyResolvedPath: raw['agyResolvedPath'] as String?,
+      oauthLoggedIn: raw['oauthLoggedIn'] == true,
+      error: raw['error'] as String?,
+    );
+  }
+
+  final bool suAvailable;
+  final bool binaryFound;
+  final List<DroidspacesContainerInfo> containers;
+  final String containerName;
+  final bool containerRunning;
+  final bool agyInstalled;
+  final String? agyVersion;
+  final String? agyResolvedPath;
+  final bool oauthLoggedIn;
+  final String? error;
+}
+
 class RuntimeStatus {
   const RuntimeStatus({
     required this.phase,
@@ -114,6 +194,17 @@ class RuntimeStatus {
     this.prootInstalled = false,
     this.prootAvailable = false,
     this.prootVersion,
+    this.droidspacesSupported = false,
+    this.droidspacesAvailable = false,
+    this.droidspacesInstalled = false,
+    this.droidspacesVersion,
+    this.droidspacesContainer = 'ubuntu',
+    this.droidspacesUser = '',
+    this.droidspacesBinPath = '/data/local/Droidspaces/bin/droidspaces',
+    this.droidspacesAgyPath = '/usr/local/bin/agy',
+    this.droidspacesWorkdir = '/root/workspace',
+    this.droidspacesError,
+    this.droidspacesContainers = const [],
     this.preferProot = false,
     this.executionMode = 'native_bionic',
     this.installedVersion,
@@ -154,6 +245,14 @@ class RuntimeStatus {
         ? rcLogsRaw.whereType<String>().toList()
         : const <String>[];
     final rcDeviceRaw = (raw['remoteControlDeviceName'] as String?)?.trim();
+    final dsRaw = raw['droidspacesContainers'];
+    final dsContainers = dsRaw is List
+        ? dsRaw
+              .whereType<Map<Object?, Object?>>()
+              .map(DroidspacesContainerInfo.fromMap)
+              .where((c) => c.name.isNotEmpty)
+              .toList()
+        : const <DroidspacesContainerInfo>[];
     return RuntimeStatus(
       phase: RuntimePhase.parse(raw['phase']),
       abi: raw['abi'] as String? ?? 'unknown',
@@ -165,6 +264,21 @@ class RuntimeStatus {
       prootInstalled: prootInst,
       prootAvailable: prootInst,
       prootVersion: raw['prootVersion'] as String?,
+      droidspacesSupported: raw['droidspacesSupported'] == true,
+      droidspacesAvailable: raw['droidspacesAvailable'] == true,
+      droidspacesInstalled: raw['droidspacesInstalled'] == true,
+      droidspacesVersion: raw['droidspacesVersion'] as String?,
+      droidspacesContainer: raw['droidspacesContainer'] as String? ?? 'ubuntu',
+      droidspacesUser: raw['droidspacesUser'] as String? ?? '',
+      droidspacesBinPath:
+          raw['droidspacesBinPath'] as String? ??
+          '/data/local/Droidspaces/bin/droidspaces',
+      droidspacesAgyPath:
+          raw['droidspacesAgyPath'] as String? ?? '/usr/local/bin/agy',
+      droidspacesWorkdir:
+          raw['droidspacesWorkdir'] as String? ?? '/root/workspace',
+      droidspacesError: raw['droidspacesError'] as String?,
+      droidspacesContainers: dsContainers,
       preferProot: raw['preferProot'] == true,
       executionMode: raw['executionMode'] as String? ?? 'native_bionic',
       installedVersion: raw['installedVersion'] as String?,
@@ -207,6 +321,17 @@ class RuntimeStatus {
   final bool prootInstalled;
   final bool prootAvailable;
   final String? prootVersion;
+  final bool droidspacesSupported;
+  final bool droidspacesAvailable;
+  final bool droidspacesInstalled;
+  final String? droidspacesVersion;
+  final String droidspacesContainer;
+  final String droidspacesUser;
+  final String droidspacesBinPath;
+  final String droidspacesAgyPath;
+  final String droidspacesWorkdir;
+  final String? droidspacesError;
+  final List<DroidspacesContainerInfo> droidspacesContainers;
   final bool preferProot;
   final String executionMode;
   final String? installedVersion;

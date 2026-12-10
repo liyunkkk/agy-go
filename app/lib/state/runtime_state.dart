@@ -112,10 +112,27 @@ class LocalRuntimeController extends Notifier<LocalRuntimeState> {
       }
       if (prev == null ||
           prev.loaded != next.loaded ||
+          prev.droidspacesContainer != next.droidspacesContainer ||
+          prev.droidspacesUser != next.droidspacesUser ||
+          prev.droidspacesBinPath != next.droidspacesBinPath ||
+          prev.droidspacesAgyPath != next.droidspacesAgyPath ||
+          prev.droidspacesWorkdir != next.droidspacesWorkdir) {
+        unawaited(
+          channel.setDroidspacesConfig(
+            containerName: next.droidspacesContainer,
+            user: next.droidspacesUser,
+            binaryPath: next.droidspacesBinPath,
+            agyPath: next.droidspacesAgyPath,
+            workdir: next.droidspacesWorkdir,
+          ),
+        );
+      }
+      if (prev == null ||
+          prev.loaded != next.loaded ||
           prev.localRuntimeMode != next.localRuntimeMode) {
         unawaited(
           channel
-              .setPreferProot(next.localRuntimeMode == LocalRuntimeMode.proot)
+              .setRuntimeMode(next.localRuntimeMode.wireValue)
               .then((_) async {
                 if (!ref.mounted) return;
                 if (prev?.loaded != true && next.loaded && state.hydrated) {
@@ -163,9 +180,14 @@ class LocalRuntimeController extends Notifier<LocalRuntimeState> {
         queuedMessages: settings.queuedBehavior.wireValue,
       );
       await channel.setPhoneStorage(settings.phoneStorage);
-      await channel.setPreferProot(
-        settings.localRuntimeMode == LocalRuntimeMode.proot,
+      await channel.setDroidspacesConfig(
+        containerName: settings.droidspacesContainer,
+        user: settings.droidspacesUser,
+        binaryPath: settings.droidspacesBinPath,
+        agyPath: settings.droidspacesAgyPath,
+        workdir: settings.droidspacesWorkdir,
       );
+      await channel.setRuntimeMode(settings.localRuntimeMode.wireValue);
     }
 
     final syncedStatus = await channel.getStatus();
@@ -276,7 +298,7 @@ class LocalRuntimeController extends Notifier<LocalRuntimeState> {
         .read(settingsProvider.notifier)
         .setLocalRuntimeMode(mode, markChosen: true);
     final channel = ref.read(runtimeChannelProvider);
-    await channel.setPreferProot(mode == LocalRuntimeMode.proot);
+    await channel.setRuntimeMode(mode.wireValue);
     final nextStatus = await channel.getStatus();
     if (!ref.mounted) return;
     state = state.copyWith(status: nextStatus);
@@ -349,6 +371,44 @@ class LocalRuntimeController extends Notifier<LocalRuntimeState> {
       autoInstall: false,
       autoStartIfInstalled: true,
     );
+  }
+
+  Future<DroidspacesProbeResult> refreshDroidspacesContainers() async {
+    final channel = ref.read(runtimeChannelProvider);
+    final result = await channel.listDroidspacesContainers();
+    final status = await channel.getStatus();
+    if (ref.mounted) {
+      state = state.copyWith(status: status);
+    }
+    return result;
+  }
+
+  Future<DroidspacesProbeResult> updateDroidspacesConfig({
+    required String containerName,
+    String? user,
+    String? binaryPath,
+    String? agyPath,
+    String? workdir,
+  }) async {
+    await ref
+        .read(settingsProvider.notifier)
+        .setDroidspacesConfig(
+          containerName: containerName,
+          user: user,
+          binaryPath: binaryPath,
+          agyPath: agyPath,
+          workdir: workdir,
+        );
+    final settings = ref.read(settingsProvider);
+    final channel = ref.read(runtimeChannelProvider);
+    await channel.setDroidspacesConfig(
+      containerName: settings.droidspacesContainer,
+      user: settings.droidspacesUser,
+      binaryPath: settings.droidspacesBinPath,
+      agyPath: settings.droidspacesAgyPath,
+      workdir: settings.droidspacesWorkdir,
+    );
+    return refreshDroidspacesContainers();
   }
 
   Future<void> startOAuthLogin() async {

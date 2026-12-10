@@ -41,6 +41,8 @@ class AgyProcess(
     private val extraWorkspaceBinds: List<String>,
     private val phoneControlEnabled: Boolean,
     private val initialWorkingDir: String? = null,
+    private val useDroidspaces: Boolean = false,
+    private val droidspacesConfig: DroidspacesRuntime.Config = DroidspacesRuntime.Config(),
     private val listener: Listener,
 ) {
     interface Listener {
@@ -62,7 +64,11 @@ class AgyProcess(
     val sessionToken: String = generateToken()
     var listenPort: Int = -1
         private set
-    var executionMode: String = if (useProot) "proot" else "native_bionic"
+    var executionMode: String = when {
+        useDroidspaces -> DroidspacesRuntime.MODE_DROIDSPACES
+        useProot -> "proot"
+        else -> "native_bionic"
+    }
         private set
 
     private val clientLock = Any()
@@ -78,10 +84,19 @@ class AgyProcess(
         GuestWorkspaceSetup.writeInstructions(
             homeDir = installer.homeDir,
             workspaceDir = installer.workspaceDir,
-            useProot = useProot && installer.isProotAvailable(),
+            useProot = !useDroidspaces && useProot && installer.isProotAvailable(),
             phoneStorageMounted = phoneStorageMounted,
             phoneControlEnabled = phoneControlEnabled,
+            useDroidspaces = useDroidspaces,
+            droidspacesContainer = if (useDroidspaces) droidspacesConfig.effectiveContainerName else null,
         )
+        if (useDroidspaces) {
+            DroidspacesRuntime.syncHomeConfigToContainer(
+                config = droidspacesConfig,
+                homeDir = installer.homeDir,
+                onLog = { msg -> listener.onLog(msg, "system") },
+            )
+        }
 
         val acpLogFile = File(installer.homeDir, ACP_LOG_REL_PATH).apply {
             parentFile?.mkdirs()
@@ -258,6 +273,26 @@ class AgyProcess(
     }
 
     private fun buildCommand(acpLogFile: File): List<String> {
+        if (useDroidspaces) {
+            executionMode = DroidspacesRuntime.MODE_DROIDSPACES
+            val guestEnv = LinkedHashMap<String, String>()
+            if (phoneStorageMounted) {
+                guestEnv["AGY_PHONE_STORAGE"] = PhoneStorage.hostRoot()
+            }
+            for ((k, v) in AgyAuthHelper.environmentOverrides(authConfig)) {
+                guestEnv[k] = v
+            }
+            return DroidspacesRuntime.buildRunCommand(
+                config = droidspacesConfig,
+                guestWorkDir = initialWorkingDir,
+                guestEnv = guestEnv,
+                forwardStdin = true,
+                guestArgs = buildList {
+                    add(droidspacesConfig.effectiveAgyPath)
+                    addAll(buildAcpArgs(DroidspacesRuntime.CONTAINER_ACP_LOG_PATH))
+                },
+            )
+        }
         if (useProot && installer.isProotAvailable()) {
             executionMode = "proot"
             val guestCwd = resolveProotGuestWorkdir(

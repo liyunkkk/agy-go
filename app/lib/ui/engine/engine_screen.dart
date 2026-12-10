@@ -34,14 +34,25 @@ class _EngineScreenState extends ConsumerState<EngineScreen> {
   final _apiKeyCtrl = TextEditingController();
   final _baseUrlCtrl = TextEditingController();
   final _oauthCodeCtrl = TextEditingController();
+  final _dsContainerCtrl = TextEditingController();
+  final _dsUserCtrl = TextEditingController();
+  final _dsBinCtrl = TextEditingController();
+  final _dsAgyCtrl = TextEditingController();
+  final _dsWorkdirCtrl = TextEditingController();
   LocalAuthMode _draftAuthMode = LocalAuthMode.oauth;
   bool _initialized = false;
+  bool _probingDroidspaces = false;
 
   @override
   void dispose() {
     _apiKeyCtrl.dispose();
     _baseUrlCtrl.dispose();
     _oauthCodeCtrl.dispose();
+    _dsContainerCtrl.dispose();
+    _dsUserCtrl.dispose();
+    _dsBinCtrl.dispose();
+    _dsAgyCtrl.dispose();
+    _dsWorkdirCtrl.dispose();
     super.dispose();
   }
 
@@ -51,6 +62,11 @@ class _EngineScreenState extends ConsumerState<EngineScreen> {
     _draftAuthMode = settings.authMode;
     _apiKeyCtrl.text = settings.apiKey;
     _baseUrlCtrl.text = settings.customBaseUrl;
+    _dsContainerCtrl.text = settings.droidspacesContainer;
+    _dsUserCtrl.text = settings.droidspacesUser;
+    _dsBinCtrl.text = settings.droidspacesBinPath;
+    _dsAgyCtrl.text = settings.droidspacesAgyPath;
+    _dsWorkdirCtrl.text = settings.droidspacesWorkdir;
   }
 
   @override
@@ -131,7 +147,11 @@ class _EngineScreenState extends ConsumerState<EngineScreen> {
             tone: tone,
             text: [
               st.abi,
-              st.executionMode == 'proot' ? 'PRoot Ubuntu' : '原生 Bionic',
+              switch (st.executionMode) {
+                'proot' => 'PRoot Ubuntu',
+                'droidspaces' => 'Droidspaces (${st.droidspacesContainer})',
+                _ => '原生 Bionic',
+              },
               if (st.installedVersion != null) 'v${st.installedVersion}',
             ].join(' · '),
           ),
@@ -196,10 +216,11 @@ class _EngineScreenState extends ConsumerState<EngineScreen> {
                         ),
                         label: singleLineLabel(
                           st.installedVersion == null
-                              ? (settings.localRuntimeMode ==
-                                        LocalRuntimeMode.proot
-                                    ? '安装 PRoot'
-                                    : '安装 agy')
+                              ? switch (settings.localRuntimeMode) {
+                                  LocalRuntimeMode.proot => '安装 PRoot',
+                                  LocalRuntimeMode.droidspaces => '安装容器 agy',
+                                  LocalRuntimeMode.nativeBionic => '安装 agy',
+                                }
                               : '启动',
                         ),
                       ),
@@ -247,8 +268,9 @@ class _EngineScreenState extends ConsumerState<EngineScreen> {
               tint: 5,
               title: '运行模式',
               segments: const [
-                PillSegment(LocalRuntimeMode.nativeBionic, '原生运行'),
-                PillSegment(LocalRuntimeMode.proot, 'PRoot Ubuntu'),
+                PillSegment(LocalRuntimeMode.nativeBionic, '原生'),
+                PillSegment(LocalRuntimeMode.proot, 'PRoot'),
+                PillSegment(LocalRuntimeMode.droidspaces, 'Droidspaces'),
               ],
               selected: settings.localRuntimeMode,
               onChanged: (mode) => unawaited(
@@ -263,11 +285,19 @@ class _EngineScreenState extends ConsumerState<EngineScreen> {
               icon: AppIcons.engine,
               tint: 0,
               title: '运行环境对比与切换',
-              subtitle: settings.localRuntimeMode == LocalRuntimeMode.proot
-                  ? (st.prootInstalled
-                        ? 'Ubuntu 24.04 + GNU bash / apt 已就绪'
-                        : '点击对比或一键下载 PRoot Ubuntu 24.04 容器')
-                  : '原生 Android Bionic 直跑（最快最省电），可随时切 PRoot',
+              subtitle: switch (settings.localRuntimeMode) {
+                LocalRuntimeMode.proot =>
+                  st.prootInstalled
+                      ? 'Ubuntu 24.04 + GNU bash / apt 已就绪'
+                      : '点击对比或一键下载 PRoot Ubuntu 24.04 容器',
+                LocalRuntimeMode.droidspaces =>
+                  st.droidspacesInstalled
+                      ? '容器「${st.droidspacesContainer}」原生 Linux 已就绪'
+                      : (st.droidspacesError ??
+                            '复用本机 Droidspaces 容器（需 Root 授权）'),
+                LocalRuntimeMode.nativeBionic =>
+                  '原生 Android Bionic 直跑（最快最省电），可随时切换',
+              },
               value: Text(settings.localRuntimeMode.shortLabel),
               onTap: () => unawaited(showRuntimeModePickerSheet(context, ref)),
             ),
@@ -305,6 +335,150 @@ class _EngineScreenState extends ConsumerState<EngineScreen> {
             ),
           ],
         ),
+
+        if (settings.localRuntimeMode == LocalRuntimeMode.droidspaces)
+          SettingsSection(
+            title: 'Droidspaces 容器配置（Root）',
+            children: [
+              Padding(
+                padding: const EdgeInsets.fromLTRB(16, 12, 16, 14),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    Row(
+                      children: [
+                        StatusDot(
+                          tone: st.droidspacesInstalled
+                              ? StatusTone.ok
+                              : st.droidspacesAvailable
+                              ? StatusTone.busy
+                              : StatusTone.warn,
+                          size: 7,
+                        ),
+                        const SizedBox(width: 8),
+                        Expanded(
+                          child: Text(
+                            st.droidspacesInstalled
+                                ? '容器「${st.droidspacesContainer}」已就绪 (${st.droidspacesVersion ?? 'agy'})'
+                                : st.droidspacesAvailable
+                                ? '容器「${st.droidspacesContainer}」运行中，尚未安装 agy'
+                                : (st.droidspacesError ?? '点击下方按钮探测本机 Droidspaces 容器'),
+                            style: theme.textTheme.bodySmall?.copyWith(
+                              color: st.droidspacesInstalled
+                                  ? dsh.success
+                                  : theme.colorScheme.onSurfaceVariant,
+                              height: 1.4,
+                            ),
+                          ),
+                        ),
+                      ],
+                    ),
+                    if (st.droidspacesContainers.isNotEmpty) ...[
+                      const SizedBox(height: 10),
+                      Wrap(
+                        spacing: 8,
+                        runSpacing: 8,
+                        children: [
+                          for (final c in st.droidspacesContainers)
+                            ChoiceChip(
+                              label: Text(
+                                '${c.name}${c.os.isNotEmpty ? ' · ${c.os}' : ''}${c.ramLabel.isNotEmpty ? ' · ${c.ramLabel}' : ''}',
+                              ),
+                              selected: _dsContainerCtrl.text.trim() == c.name,
+                              onSelected: (_) {
+                                setState(() => _dsContainerCtrl.text = c.name);
+                              },
+                            ),
+                        ],
+                      ),
+                    ],
+                    const SizedBox(height: 12),
+                    TextField(
+                      controller: _dsContainerCtrl,
+                      decoration: const InputDecoration(
+                        labelText: '容器名称',
+                        hintText: 'ubuntu',
+                      ),
+                    ),
+                    const SizedBox(height: 10),
+                    TextField(
+                      controller: _dsUserCtrl,
+                      decoration: const InputDecoration(
+                        labelText: '容器内用户（留空默认 root）',
+                        hintText: '例如 root 或 dev',
+                      ),
+                    ),
+                    const SizedBox(height: 10),
+                    TextField(
+                      controller: _dsWorkdirCtrl,
+                      decoration: const InputDecoration(
+                        labelText: '默认工作区路径（容器内）',
+                        hintText: '/root/workspace',
+                      ),
+                    ),
+                    const SizedBox(height: 10),
+                    TextField(
+                      controller: _dsAgyCtrl,
+                      decoration: const InputDecoration(
+                        labelText: '容器内 agy 路径',
+                        hintText: '/usr/local/bin/agy',
+                      ),
+                    ),
+                    const SizedBox(height: 10),
+                    TextField(
+                      controller: _dsBinCtrl,
+                      decoration: const InputDecoration(
+                        labelText: 'Droidspaces CLI 路径',
+                        hintText: '/data/local/Droidspaces/bin/droidspaces',
+                      ),
+                    ),
+                    const SizedBox(height: 12),
+                    Row(
+                      spacing: 8,
+                      children: [
+                        Expanded(
+                          child: FilledButton.tonalIcon(
+                            onPressed: _probingDroidspaces
+                                ? null
+                                : () async {
+                                    setState(() => _probingDroidspaces = true);
+                                    try {
+                                      final probe = await ref
+                                          .read(localRuntimeProvider.notifier)
+                                          .updateDroidspacesConfig(
+                                            containerName: _dsContainerCtrl.text,
+                                            user: _dsUserCtrl.text,
+                                            binaryPath: _dsBinCtrl.text,
+                                            agyPath: _dsAgyCtrl.text,
+                                            workdir: _dsWorkdirCtrl.text,
+                                          );
+                                      if (!context.mounted) return;
+                                      showBriefNotice(
+                                        context,
+                                        probe.error ??
+                                            (probe.agyInstalled
+                                                ? '已连接容器「${probe.containerName}」(${probe.agyVersion ?? 'agy'})'
+                                                : '已发现容器「${probe.containerName}」，可点击上方「安装容器 agy」'),
+                                      );
+                                    } finally {
+                                      if (mounted) {
+                                        setState(() => _probingDroidspaces = false);
+                                      }
+                                    }
+                                  },
+                            icon: const Icon(AppIcons.refresh, size: 16),
+                            label: singleLineLabel(
+                              _probingDroidspaces ? '探测中…' : '保存并探测',
+                            ),
+                          ),
+                        ),
+                      ],
+                    ),
+                  ],
+                ),
+              ),
+            ],
+          ),
 
         // Authentication section
         SettingsSection(

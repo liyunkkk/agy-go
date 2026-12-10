@@ -313,9 +313,14 @@ class _HooksPageState extends ConsumerState<HooksPage> {
           Padding(
             padding: const EdgeInsets.fromLTRB(16, 0, 16, 12),
             child: Text(
-              runtimeMode == LocalRuntimeMode.proot
-                  ? '当前为 PRoot Ubuntu 模式：Hook 命令可使用 bash / python3 / node 等完整 Linux 工具链。'
-                  : '当前为原生模式：Hook 命令通过 /system/bin/sh 执行，如需 python3/node 脚本可在设置中切换为 PRoot Ubuntu。',
+              switch (runtimeMode) {
+                LocalRuntimeMode.proot =>
+                  '当前为 PRoot Ubuntu 模式：Hook 命令可使用 bash / python3 / node 等完整 Linux 工具链。',
+                LocalRuntimeMode.droidspaces =>
+                  '当前为 Droidspaces 原生 Linux 容器模式：Hook 命令以原生内核性能运行，可使用完整 bash / python3 / git 等工具链。',
+                LocalRuntimeMode.nativeBionic =>
+                  '当前为原生模式：Hook 命令通过 /system/bin/sh 执行，如需 python3/node 脚本可切换为 PRoot 或 Droidspaces。',
+              },
               style: Theme.of(context).textTheme.bodySmall?.copyWith(
                 color: dsh.textTertiary,
                 height: 1.4,

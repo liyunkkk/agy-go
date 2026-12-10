@@ -616,9 +616,11 @@ class _PhoneStoragePageState extends ConsumerState<PhoneStoragePage> {
             ),
             InfoRow(
               label: '运行模式',
-              value: st.executionMode == 'proot'
-                  ? 'PRoot (-b ${storage.hostPath}:${storage.guestPath})'
-                  : 'Android 原生 Bionic (直通 + ~/手机存储)',
+              value: switch (st.executionMode) {
+                'proot' => 'PRoot (-b ${storage.hostPath}:${storage.guestPath})',
+                'droidspaces' => 'Droidspaces 原生容器 (${st.droidspacesContainer})',
+                _ => 'Android 原生 Bionic (直通 + ~/手机存储)',
+              },
             ),
             SettingsTile(
               icon: AppIcons.workspace,

@@ -304,7 +304,11 @@ class RemoteControlController extends Notifier<RemoteControlState> {
 
     final status = ref.read(localRuntimeProvider).status;
     final hasInstalled = status.installedVersion != null ||
-        (status.preferProot ? status.prootInstalled : status.nativeInstalled);
+        switch (status.executionMode) {
+          'droidspaces' => status.droidspacesInstalled,
+          'proot' => status.prootInstalled,
+          _ => status.nativeInstalled,
+        };
     if (!hasInstalled) {
       const msg = '本机 Antigravity CLI 尚未安装，请先在「本机引擎」完成安装与 Google 登录。';
       state = state.copyWith(

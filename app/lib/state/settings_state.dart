@@ -71,28 +71,44 @@ enum LocalAuthMode {
       raw == 'gemini_api_key' ? LocalAuthMode.geminiApiKey : LocalAuthMode.oauth;
 }
 
-/// On-device Android execution mode: lightweight Native Bionic vs full PRoot Ubuntu Linux.
+/// On-device Android execution mode: Native Bionic, PRoot Ubuntu, or Droidspaces Linux container.
 enum LocalRuntimeMode {
   nativeBionic,
-  proot;
+  proot,
+  droidspaces;
 
-  String get wireValue =>
-      this == LocalRuntimeMode.proot ? 'proot' : 'native_bionic';
+  String get wireValue => switch (this) {
+    LocalRuntimeMode.nativeBionic => 'native_bionic',
+    LocalRuntimeMode.proot => 'proot',
+    LocalRuntimeMode.droidspaces => 'droidspaces',
+  };
 
-  String get label =>
-      this == LocalRuntimeMode.proot ? 'PRoot Ubuntu' : '原生运行';
+  String get label => switch (this) {
+    LocalRuntimeMode.nativeBionic => '原生运行',
+    LocalRuntimeMode.proot => 'PRoot Ubuntu',
+    LocalRuntimeMode.droidspaces => 'Droidspaces 容器',
+  };
 
-  String get shortLabel =>
-      this == LocalRuntimeMode.proot ? 'PRoot Linux' : '原生 Bionic';
+  String get shortLabel => switch (this) {
+    LocalRuntimeMode.nativeBionic => '原生 Bionic',
+    LocalRuntimeMode.proot => 'PRoot Linux',
+    LocalRuntimeMode.droidspaces => 'Droidspaces',
+  };
 
-  String get description => this == LocalRuntimeMode.proot
-      ? 'Ubuntu 24.04 容器，自带 GNU bash 与 apt，可安装 git/python3/node/npx'
-      : 'Android 原生 Bionic 直跑官方 agy，启动最快、最省电、路径直通';
+  String get description => switch (this) {
+    LocalRuntimeMode.nativeBionic =>
+      'Android 原生 Bionic 直跑官方 agy，启动最快、最省电、路径直通',
+    LocalRuntimeMode.proot =>
+      'Ubuntu 24.04 容器，自带 GNU bash 与 apt，可安装 git/python3/node/npx',
+    LocalRuntimeMode.droidspaces =>
+      '复用本机 Root Droidspaces 原生 Linux 容器，零 PRoot 损耗、免重复环境',
+  };
 
-  static LocalRuntimeMode parse(String? raw) =>
-      raw?.trim().toLowerCase() == 'proot'
-          ? LocalRuntimeMode.proot
-          : LocalRuntimeMode.nativeBionic;
+  static LocalRuntimeMode parse(String? raw) => switch (raw?.trim().toLowerCase()) {
+    'proot' => LocalRuntimeMode.proot,
+    'droidspaces' => LocalRuntimeMode.droidspaces,
+    _ => LocalRuntimeMode.nativeBionic,
+  };
 }
 
 /// Official Antigravity CLI (`agy`) execution modes (`agentMode` in settings.json).
@@ -232,6 +248,11 @@ class AppSettings {
     this.autoStartLocalEngine = true,
     this.localRuntimeMode = LocalRuntimeMode.nativeBionic,
     this.runtimeModeChosen = false,
+    this.droidspacesContainer = 'ubuntu',
+    this.droidspacesUser = '',
+    this.droidspacesBinPath = '/data/local/Droidspaces/bin/droidspaces',
+    this.droidspacesAgyPath = '/usr/local/bin/agy',
+    this.droidspacesWorkdir = '/root/workspace',
     this.phoneStorage = false,
     this.agentMode = AgyAgentMode.standard,
     this.toolPermission = AgyToolPermission.requestReview,
@@ -267,6 +288,11 @@ class AppSettings {
   final bool autoStartLocalEngine;
   final LocalRuntimeMode localRuntimeMode;
   final bool runtimeModeChosen;
+  final String droidspacesContainer;
+  final String droidspacesUser;
+  final String droidspacesBinPath;
+  final String droidspacesAgyPath;
+  final String droidspacesWorkdir;
   final bool phoneStorage;
   final AgyAgentMode agentMode;
   final AgyToolPermission toolPermission;
@@ -318,6 +344,11 @@ class AppSettings {
     bool? autoStartLocalEngine,
     LocalRuntimeMode? localRuntimeMode,
     bool? runtimeModeChosen,
+    String? droidspacesContainer,
+    String? droidspacesUser,
+    String? droidspacesBinPath,
+    String? droidspacesAgyPath,
+    String? droidspacesWorkdir,
     bool? phoneStorage,
     AgyAgentMode? agentMode,
     AgyToolPermission? toolPermission,
@@ -359,6 +390,11 @@ class AppSettings {
     autoStartLocalEngine: autoStartLocalEngine ?? this.autoStartLocalEngine,
     localRuntimeMode: localRuntimeMode ?? this.localRuntimeMode,
     runtimeModeChosen: runtimeModeChosen ?? this.runtimeModeChosen,
+    droidspacesContainer: droidspacesContainer ?? this.droidspacesContainer,
+    droidspacesUser: droidspacesUser ?? this.droidspacesUser,
+    droidspacesBinPath: droidspacesBinPath ?? this.droidspacesBinPath,
+    droidspacesAgyPath: droidspacesAgyPath ?? this.droidspacesAgyPath,
+    droidspacesWorkdir: droidspacesWorkdir ?? this.droidspacesWorkdir,
     phoneStorage: phoneStorage ?? this.phoneStorage,
     agentMode: agentMode ?? this.agentMode,
     toolPermission: toolPermission ?? this.toolPermission,
@@ -405,6 +441,11 @@ class SettingsController extends Notifier<AppSettings> {
   static const _kAutoStart = 'agy.autoStartLocal';
   static const _kLocalRuntimeMode = 'agy.localRuntimeMode';
   static const _kRuntimeModeChosen = 'agy.runtimeModeChosen';
+  static const _kDsContainer = 'agy.droidspaces.container';
+  static const _kDsUser = 'agy.droidspaces.user';
+  static const _kDsBinPath = 'agy.droidspaces.binPath';
+  static const _kDsAgyPath = 'agy.droidspaces.agyPath';
+  static const _kDsWorkdir = 'agy.droidspaces.workdir';
   static const _kPhoneStorage = 'agy.phoneStorage';
   static const _kAutoApproveLegacy = 'agy.autoApproveCommands';
   static const _kAgentMode = 'agy.agentMode';
@@ -486,6 +527,16 @@ class SettingsController extends Notifier<AppSettings> {
           prefs.getString(_kLocalRuntimeMode),
         ),
         runtimeModeChosen: prefs.getBool(_kRuntimeModeChosen) ?? false,
+        droidspacesContainer:
+            prefs.getString(_kDsContainer) ?? 'ubuntu',
+        droidspacesUser: prefs.getString(_kDsUser) ?? '',
+        droidspacesBinPath:
+            prefs.getString(_kDsBinPath) ??
+            '/data/local/Droidspaces/bin/droidspaces',
+        droidspacesAgyPath:
+            prefs.getString(_kDsAgyPath) ?? '/usr/local/bin/agy',
+        droidspacesWorkdir:
+            prefs.getString(_kDsWorkdir) ?? '/root/workspace',
         phoneStorage: prefs.getBool(_kPhoneStorage) ?? false,
         agentMode: AgyAgentMode.parse(prefs.getString(_kAgentMode)),
         toolPermission: toolPermission,
@@ -632,6 +683,40 @@ class SettingsController extends Notifier<AppSettings> {
     state = state.copyWith(runtimeModeChosen: true);
     final prefs = await SharedPreferences.getInstance();
     await prefs.setBool(_kRuntimeModeChosen, true);
+  }
+
+  Future<void> setDroidspacesConfig({
+    required String containerName,
+    String? user,
+    String? binaryPath,
+    String? agyPath,
+    String? workdir,
+  }) async {
+    final nextContainer =
+        containerName.trim().isEmpty ? 'ubuntu' : containerName.trim();
+    final nextUser = (user ?? state.droidspacesUser).trim();
+    final nextBin = (binaryPath ?? state.droidspacesBinPath).trim().isEmpty
+        ? '/data/local/Droidspaces/bin/droidspaces'
+        : (binaryPath ?? state.droidspacesBinPath).trim();
+    final nextAgy = (agyPath ?? state.droidspacesAgyPath).trim().isEmpty
+        ? '/usr/local/bin/agy'
+        : (agyPath ?? state.droidspacesAgyPath).trim();
+    final nextWorkdir = (workdir ?? state.droidspacesWorkdir).trim().isEmpty
+        ? '/root/workspace'
+        : (workdir ?? state.droidspacesWorkdir).trim();
+    state = state.copyWith(
+      droidspacesContainer: nextContainer,
+      droidspacesUser: nextUser,
+      droidspacesBinPath: nextBin,
+      droidspacesAgyPath: nextAgy,
+      droidspacesWorkdir: nextWorkdir,
+    );
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setString(_kDsContainer, nextContainer);
+    await prefs.setString(_kDsUser, nextUser);
+    await prefs.setString(_kDsBinPath, nextBin);
+    await prefs.setString(_kDsAgyPath, nextAgy);
+    await prefs.setString(_kDsWorkdir, nextWorkdir);
   }
 
   Future<void> setPhoneStorage(bool enabled) async {

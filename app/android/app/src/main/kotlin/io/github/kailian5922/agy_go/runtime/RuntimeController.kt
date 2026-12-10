@@ -44,7 +44,23 @@ class RuntimeController private constructor(private val context: Context) {
         allowNonWorkspaceAccess = prefs.getBoolean(K_ALLOW_NON_WS, false),
         queuedMessages = prefs.getString(K_QUEUED_MESSAGES, "queue") ?: "queue",
     )
-    @Volatile private var preferProot: Boolean = prefs.getBoolean(K_PREFER_PROOT, false)
+    @Volatile private var runtimeMode: String = normalizeRuntimeMode(
+        prefs.getString(K_RUNTIME_MODE, null)
+            ?: if (prefs.getBoolean(K_PREFER_PROOT, false)) "proot" else "native_bionic",
+    )
+    @Volatile private var preferProot: Boolean = runtimeMode == "proot"
+    @Volatile private var droidspacesConfig: DroidspacesRuntime.Config = DroidspacesRuntime.Config(
+        containerName = prefs.getString(K_DS_CONTAINER, DroidspacesRuntime.DEFAULT_CONTAINER_NAME)
+            ?: DroidspacesRuntime.DEFAULT_CONTAINER_NAME,
+        user = prefs.getString(K_DS_USER, "") ?: "",
+        binaryPath = prefs.getString(K_DS_BIN, DroidspacesRuntime.DEFAULT_BINARY_PATH)
+            ?: DroidspacesRuntime.DEFAULT_BINARY_PATH,
+        agyPath = prefs.getString(K_DS_AGY, DroidspacesRuntime.DEFAULT_AGY_PATH)
+            ?: DroidspacesRuntime.DEFAULT_AGY_PATH,
+        workdir = prefs.getString(K_DS_WORKDIR, DroidspacesRuntime.DEFAULT_WORKDIR)
+            ?: DroidspacesRuntime.DEFAULT_WORKDIR,
+    )
+    @Volatile private var droidspacesProbe: DroidspacesRuntime.ProbeResult? = null
     @Volatile private var phoneStorageEnabled: Boolean = prefs.getBoolean(K_PHONE_STORAGE, false)
     @Volatile private var phoneControlEnabled: Boolean = false
     @Volatile private var extraWorkspaceBinds: List<String> = emptyList()
@@ -73,6 +89,9 @@ class RuntimeController private constructor(private val context: Context) {
         remoteControlDeviceName = AgyRemoteControlProcess.readRemoteControlHostname(installer.homeDir)
         val granted = PhoneStorage.isGranted(context)
         PhoneStorage.syncShortcuts(installer.homeDir, installer.prootRootfsDir, phoneStorageEnabled && granted)
+        if (runtimeMode == DroidspacesRuntime.MODE_DROIDSPACES) {
+            refreshDroidspacesProbeAsync()
+        }
     }
 
     fun addListener(listener: EventListener) {
@@ -101,7 +120,19 @@ class RuntimeController private constructor(private val context: Context) {
             "prootInstalled" to (prootInfo != null),
             "prootAvailable" to (prootInfo != null),
             "prootVersion" to prootInfo?.version,
-            "preferProot" to preferProot,
+            "droidspacesSupported" to (installer.prootPlatformForDevice() != null),
+            "droidspacesAvailable" to (droidspacesProbe?.containerRunning == true),
+            "droidspacesInstalled" to (droidspacesProbe?.agyInstalled == true),
+            "droidspacesVersion" to droidspacesProbe?.agyVersion,
+            "droidspacesContainer" to droidspacesConfig.effectiveContainerName,
+            "droidspacesUser" to droidspacesConfig.effectiveUser,
+            "droidspacesBinPath" to droidspacesConfig.effectiveBinaryPath,
+            "droidspacesAgyPath" to (droidspacesProbe?.agyResolvedPath ?: droidspacesConfig.effectiveAgyPath),
+            "droidspacesWorkdir" to droidspacesConfig.effectiveWorkdir,
+            "droidspacesError" to droidspacesProbe?.error,
+            "droidspacesContainers" to (droidspacesProbe?.containers?.map { it.toMap() } ?: emptyList<Map<String, Any?>>()),
+            "preferProot" to (runtimeMode == "proot"),
+            "runtimeMode" to runtimeMode,
             "executionMode" to executionMode,
             "installedVersion" to installedVersion,
             "workspacePath" to installer.workspaceDir.absolutePath,
@@ -120,7 +151,7 @@ class RuntimeController private constructor(private val context: Context) {
             "token" to token,
             "error" to lastError,
             "authMode" to authConfig.mode,
-            "oauthLoggedIn" to AgyAuthHelper.hasOAuthCredentials(installer.homeDir),
+            "oauthLoggedIn" to (if (runtimeMode == DroidspacesRuntime.MODE_DROIDSPACES) (droidspacesProbe?.oauthLoggedIn == true || AgyAuthHelper.hasOAuthCredentials(installer.homeDir)) else AgyAuthHelper.hasOAuthCredentials(installer.homeDir)),
             "remoteControlPhase" to remoteControlPhase,
             "remoteControlConfirmed" to remoteControlConfirmed,
             "remoteControlDeviceName" to rcDeviceName,
@@ -181,18 +212,31 @@ class RuntimeController private constructor(private val context: Context) {
     }
 
     fun setPreferProot(enabled: Boolean) {
+        setRuntimeMode(if (enabled) "proot" else "native_bionic")
+    }
+
+    fun setRuntimeMode(mode: String) {
+        val normalized = normalizeRuntimeMode(mode)
         val prevProc: AgyProcess?
         val prevRcProc: AgyRemoteControlProcess?
         val storageOn: Boolean
         val phoneCtrl: Boolean
+        val dsConfig: DroidspacesRuntime.Config
         synchronized(lock) {
-            if (preferProot == enabled) {
+            if (runtimeMode == normalized) {
                 emitStatus()
+                if (normalized == DroidspacesRuntime.MODE_DROIDSPACES && droidspacesProbe == null) {
+                    refreshDroidspacesProbeAsync()
+                }
                 return
             }
             if (phase == "installing") {
-                preferProot = enabled
-                prefs.edit().putBoolean(K_PREFER_PROOT, enabled).apply()
+                runtimeMode = normalized
+                preferProot = normalized == "proot"
+                prefs.edit()
+                    .putString(K_RUNTIME_MODE, normalized)
+                    .putBoolean(K_PREFER_PROOT, preferProot)
+                    .apply()
                 emitStatus()
                 return
             }
@@ -202,12 +246,17 @@ class RuntimeController private constructor(private val context: Context) {
                 null
             }
             prevRcProc = detachRemoteControlLocked()
-            preferProot = enabled
-            prefs.edit().putBoolean(K_PREFER_PROOT, enabled).apply()
+            runtimeMode = normalized
+            preferProot = normalized == "proot"
+            prefs.edit()
+                .putString(K_RUNTIME_MODE, normalized)
+                .putBoolean(K_PREFER_PROOT, preferProot)
+                .apply()
             lastError = null
             refreshInstalledStateLocked()
             storageOn = phoneStorageEnabled
             phoneCtrl = phoneControlEnabled
+            dsConfig = droidspacesConfig
         }
         emitStatus()
         worker.execute {
@@ -220,24 +269,113 @@ class RuntimeController private constructor(private val context: Context) {
                 AgyService.stopService(context)
             }
             val mounted = storageOn && PhoneStorage.isGranted(context)
+            val isDs = normalized == DroidspacesRuntime.MODE_DROIDSPACES
             GuestWorkspaceSetup.writeInstructions(
                 homeDir = installer.homeDir,
                 workspaceDir = installer.workspaceDir,
-                useProot = enabled && installer.isProotInstalled(),
+                useProot = normalized == "proot" && installer.isProotInstalled(),
                 phoneStorageMounted = mounted,
                 phoneControlEnabled = phoneCtrl,
+                useDroidspaces = isDs,
+                droidspacesContainer = if (isDs) dsConfig.effectiveContainerName else null,
             )
+            if (isDs) {
+                val probed = DroidspacesRuntime.probe(dsConfig)
+                synchronized(lock) {
+                    droidspacesProbe = probed
+                    if (runtimeMode == DroidspacesRuntime.MODE_DROIDSPACES &&
+                        phase != "running" && phase != "starting" && phase != "installing"
+                    ) {
+                        refreshInstalledStateLocked()
+                    }
+                }
+            }
+            emitStatus()
+        }
+    }
+
+    fun setDroidspacesConfig(
+        containerName: String,
+        user: String,
+        binaryPath: String,
+        agyPath: String,
+        workdir: String,
+    ) {
+        val nextCfg = DroidspacesRuntime.Config(
+            containerName = containerName.trim().ifEmpty { DroidspacesRuntime.DEFAULT_CONTAINER_NAME },
+            user = user.trim(),
+            binaryPath = binaryPath.trim().ifEmpty { DroidspacesRuntime.DEFAULT_BINARY_PATH },
+            agyPath = agyPath.trim().ifEmpty { DroidspacesRuntime.DEFAULT_AGY_PATH },
+            workdir = workdir.trim().ifEmpty { DroidspacesRuntime.DEFAULT_WORKDIR },
+        )
+        synchronized(lock) {
+            droidspacesConfig = nextCfg
+            droidspacesProbe = null
+            prefs.edit()
+                .putString(K_DS_CONTAINER, nextCfg.effectiveContainerName)
+                .putString(K_DS_USER, nextCfg.effectiveUser)
+                .putString(K_DS_BIN, nextCfg.effectiveBinaryPath)
+                .putString(K_DS_AGY, nextCfg.effectiveAgyPath)
+                .putString(K_DS_WORKDIR, nextCfg.effectiveWorkdir)
+                .apply()
+            if (runtimeMode == DroidspacesRuntime.MODE_DROIDSPACES &&
+                phase != "running" && phase != "starting" && phase != "installing"
+            ) {
+                refreshInstalledStateLocked()
+            }
+        }
+        emitStatus()
+        refreshDroidspacesProbeAsync()
+    }
+
+    fun listDroidspacesContainers(callback: (Result<Map<String, Any?>>) -> Unit) {
+        quotaWorker.execute {
+            try {
+                val cfg = synchronized(lock) { droidspacesConfig }
+                val probed = DroidspacesRuntime.probe(cfg)
+                synchronized(lock) {
+                    droidspacesProbe = probed
+                    if (runtimeMode == DroidspacesRuntime.MODE_DROIDSPACES &&
+                        phase != "running" && phase != "starting" && phase != "installing"
+                    ) {
+                        refreshInstalledStateLocked()
+                    }
+                }
+                emitStatus()
+                callback(Result.success(probed.toMap(cfg)))
+            } catch (e: Throwable) {
+                callback(Result.failure(e))
+            }
+        }
+    }
+
+    private fun refreshDroidspacesProbeAsync() {
+        quotaWorker.execute {
+            val cfg = synchronized(lock) { droidspacesConfig }
+            val probed = runCatching { DroidspacesRuntime.probe(cfg) }.getOrNull() ?: return@execute
+            synchronized(lock) {
+                droidspacesProbe = probed
+                if (runtimeMode == DroidspacesRuntime.MODE_DROIDSPACES &&
+                    phase != "running" && phase != "starting" && phase != "installing"
+                ) {
+                    refreshInstalledStateLocked()
+                }
+            }
             emitStatus()
         }
     }
 
     fun setPhoneStorage(enabled: Boolean) {
         val useProot: Boolean
+        val useDroidspaces: Boolean
+        val dsContainer: String?
         val phoneCtrl: Boolean
         synchronized(lock) {
             phoneStorageEnabled = enabled
             prefs.edit().putBoolean(K_PHONE_STORAGE, enabled).apply()
-            useProot = preferProot && installer.isProotAvailable()
+            useDroidspaces = runtimeMode == DroidspacesRuntime.MODE_DROIDSPACES
+            dsContainer = if (useDroidspaces) droidspacesConfig.effectiveContainerName else null
+            useProot = !useDroidspaces && preferProot && installer.isProotAvailable()
             phoneCtrl = phoneControlEnabled
         }
         worker.execute {
@@ -249,6 +387,8 @@ class RuntimeController private constructor(private val context: Context) {
                 useProot = useProot,
                 phoneStorageMounted = mounted,
                 phoneControlEnabled = phoneCtrl,
+                useDroidspaces = useDroidspaces,
+                droidspacesContainer = dsContainer,
             )
             emitStatus()
         }
@@ -264,10 +404,14 @@ class RuntimeController private constructor(private val context: Context) {
     fun setPhoneControlEnabled(enabled: Boolean) {
         val storageOn: Boolean
         val useProot: Boolean
+        val useDroidspaces: Boolean
+        val dsContainer: String?
         synchronized(lock) {
             phoneControlEnabled = enabled
             storageOn = phoneStorageEnabled
-            useProot = preferProot && installer.isProotAvailable()
+            useDroidspaces = runtimeMode == DroidspacesRuntime.MODE_DROIDSPACES
+            dsContainer = if (useDroidspaces) droidspacesConfig.effectiveContainerName else null
+            useProot = !useDroidspaces && preferProot && installer.isProotAvailable()
         }
         worker.execute {
             val mounted = storageOn && PhoneStorage.isGranted(context)
@@ -277,25 +421,38 @@ class RuntimeController private constructor(private val context: Context) {
                 useProot = useProot,
                 phoneStorageMounted = mounted,
                 phoneControlEnabled = enabled,
+                useDroidspaces = useDroidspaces,
+                droidspacesContainer = dsContainer,
             )
         }
     }
 
-    fun installOrUpdate(forProot: Boolean? = null) {
+    fun installOrUpdate(forProot: Boolean? = null, modeOverride: String? = null) {
         worker.execute {
-            val targetProot: Boolean
+            val targetMode: String
+            val dsConfig: DroidspacesRuntime.Config
             val prevProc: AgyProcess?
             val prevRcProc: AgyRemoteControlProcess?
             synchronized(lock) {
                 if (phase == "installing") return@execute
                 prevProc = if (phase == "running" || phase == "starting") detachProcessLocked() else null
                 prevRcProc = detachRemoteControlLocked()
-                if (forProot != null) {
-                    preferProot = forProot
-                    prefs.edit().putBoolean(K_PREFER_PROOT, forProot).apply()
+                val explicitMode = when {
+                    modeOverride != null -> normalizeRuntimeMode(modeOverride)
+                    forProot != null -> if (forProot) "proot" else "native_bionic"
+                    else -> null
                 }
-                targetProot = preferProot
-                executionMode = if (targetProot) "proot" else "native_bionic"
+                if (explicitMode != null) {
+                    runtimeMode = explicitMode
+                    preferProot = explicitMode == "proot"
+                    prefs.edit()
+                        .putString(K_RUNTIME_MODE, explicitMode)
+                        .putBoolean(K_PREFER_PROOT, preferProot)
+                        .apply()
+                }
+                targetMode = runtimeMode
+                dsConfig = droidspacesConfig
+                executionMode = targetMode
                 phase = "installing"
                 lastError = null
             }
@@ -310,27 +467,36 @@ class RuntimeController private constructor(private val context: Context) {
             emitStatus()
 
             try {
-                val info = installer.installOrUpdate(
-                    object : AgyInstaller.ProgressListener {
-                        override fun onProgress(stage: String, fraction: Double, detail: String) {
-                            emit(
-                                mapOf(
-                                    "type" to "progress",
-                                    "stage" to stage,
-                                    "fraction" to fraction,
-                                    "detail" to detail,
-                                ),
-                            )
-                        }
+                val progressListener = object : AgyInstaller.ProgressListener {
+                    override fun onProgress(stage: String, fraction: Double, detail: String) {
+                        emit(
+                            mapOf(
+                                "type" to "progress",
+                                "stage" to stage,
+                                "fraction" to fraction,
+                                "detail" to detail,
+                            ),
+                        )
+                    }
 
-                        override fun onLog(line: String) {
-                            appendLog(line, "installer")
+                    override fun onLog(line: String) {
+                        appendLog(line, "installer")
+                    }
+                }
+                val info = when (targetMode) {
+                    DroidspacesRuntime.MODE_DROIDSPACES -> {
+                        val installed = installer.installDroidspacesAgy(progressListener, dsConfig)
+                        val probed = runCatching { DroidspacesRuntime.probe(dsConfig) }.getOrNull()
+                        if (probed != null) {
+                            synchronized(lock) { droidspacesProbe = probed }
                         }
-                    },
-                    forProot = targetProot,
-                )
+                        installed
+                    }
+                    "proot" -> installer.installOrUpdate(progressListener, forProot = true)
+                    else -> installer.installOrUpdate(progressListener, forProot = false)
+                }
                 synchronized(lock) {
-                    executionMode = if (targetProot) "proot" else "native_bionic"
+                    executionMode = targetMode
                     installedVersion = info.version
                     phase = "installed"
                     lastError = null
@@ -351,7 +517,7 @@ class RuntimeController private constructor(private val context: Context) {
     fun checkLatestVersion(callback: (Result<Map<String, Any?>>) -> Unit) {
         worker.execute {
             try {
-                val platform = if (preferProot) {
+                val platform = if (runtimeMode == "proot" || runtimeMode == DroidspacesRuntime.MODE_DROIDSPACES) {
                     installer.prootPlatformForDevice() ?: "linux_arm64"
                 } else {
                     installer.nativePlatformForDevice() ?: "android_arm64"
@@ -379,7 +545,10 @@ class RuntimeController private constructor(private val context: Context) {
         workingDir: String? = null,
     ) {
         worker.execute {
+            val targetMode: String
             val useProot: Boolean
+            val useDroidspaces: Boolean
+            var activeDsConfig: DroidspacesRuntime.Config
             val currentAuth: AgyAuthHelper.AuthConfig
             val currentPolicy: AgyAuthHelper.ExecutionPolicy
             val mountStorage: Boolean
@@ -401,33 +570,68 @@ class RuntimeController private constructor(private val context: Context) {
                     return@execute
                 }
                 if (phase == "installing" || phase == "starting") return@execute
-                refreshInstalledStateLocked()
-                if (installedVersion == null) {
-                    lastError = if (preferProot) {
-                        "PRoot Ubuntu 环境尚未安装，请先点击安装。"
-                    } else {
-                        "Antigravity CLI 尚未安装。"
+                targetMode = runtimeMode
+                useDroidspaces = targetMode == DroidspacesRuntime.MODE_DROIDSPACES
+                activeDsConfig = droidspacesConfig
+                if (!useDroidspaces) {
+                    refreshInstalledStateLocked()
+                    if (installedVersion == null) {
+                        lastError = if (targetMode == "proot") {
+                            "PRoot Ubuntu 环境尚未安装，请先点击安装。"
+                        } else {
+                            "Antigravity CLI 尚未安装。"
+                        }
+                        phase = "notInstalled"
+                        emitStatus()
+                        return@execute
                     }
-                    phase = "notInstalled"
-                    emitStatus()
-                    return@execute
                 }
                 phase = "starting"
                 lastError = null
                 port = null
                 token = null
-                useProot = preferProot && installer.isProotInstalled()
+                useProot = targetMode == "proot" && installer.isProotInstalled()
                 currentAuth = authConfig
                 currentPolicy = executionPolicy
                 mountStorage = phoneStorageEnabled && PhoneStorage.isGranted(context)
                 binds = extraWorkspaceBinds
                 startDir = preferredWorkingDir
             }
+            if (useDroidspaces) {
+                val probed = DroidspacesRuntime.probe(activeDsConfig)
+                synchronized(lock) {
+                    droidspacesProbe = probed
+                }
+                if (!probed.suAvailable || !probed.binaryFound || !probed.containerRunning) {
+                    synchronized(lock) {
+                        phase = "error"
+                        lastError = probed.error ?: "Droidspaces 容器未就绪"
+                    }
+                    emitStatus()
+                    return@execute
+                }
+                if (!probed.agyInstalled) {
+                    synchronized(lock) {
+                        installedVersion = null
+                        phase = "notInstalled"
+                        lastError = "Droidspaces 容器「${activeDsConfig.effectiveContainerName}」中未安装 agy，请点击一键安装。"
+                    }
+                    emitStatus()
+                    return@execute
+                }
+                synchronized(lock) {
+                    installedVersion = probed.agyVersion ?: "installed"
+                }
+                val resolvedPath = probed.agyResolvedPath
+                if (!resolvedPath.isNullOrBlank() && resolvedPath != activeDsConfig.effectiveAgyPath) {
+                    activeDsConfig = activeDsConfig.copy(agyPath = resolvedPath)
+                }
+            }
             // Prepare PhoneController OUTSIDE RuntimeController.lock to avoid AB-BA deadlock.
             val phoneCtrl = io.github.kailian5922.agy_go.phone.PhoneController.get(context).prepareForEngineLaunch()
             val stillStarting = synchronized(lock) {
                 phoneControlEnabled = phoneCtrl
-                phase == "starting" && useProot == (preferProot && installer.isProotInstalled())
+                phase == "starting" && runtimeMode == targetMode
             }
             if (!stillStarting) {
                 emitStatus()
@@ -451,6 +655,8 @@ class RuntimeController private constructor(private val context: Context) {
                     extraWorkspaceBinds = binds,
                     phoneControlEnabled = phoneCtrl,
                     initialWorkingDir = startDir,
+                    useDroidspaces = useDroidspaces,
+                    droidspacesConfig = activeDsConfig,
                     listener = object : AgyProcess.Listener {
                         override fun onLog(line: String, stream: String) {
                             appendLog(line, stream)
@@ -501,7 +707,7 @@ class RuntimeController private constructor(private val context: Context) {
                 )
                 launchedProc = proc
                 val committed = synchronized(lock) {
-                    if (phase != "starting" || useProot != (preferProot && installer.isProotInstalled())) {
+                    if (phase != "starting" || runtimeMode != targetMode) {
                         false
                     } else {
                         process = proc
@@ -577,6 +783,8 @@ class RuntimeController private constructor(private val context: Context) {
     fun startRemoteControl() {
         worker.execute {
             val useProot: Boolean
+            val useDroidspaces: Boolean
+            var activeDsConfig: DroidspacesRuntime.Config
             val currentAuth: AgyAuthHelper.AuthConfig
             val mountStorage: Boolean
             val binds: List<String>
@@ -603,25 +811,29 @@ class RuntimeController private constructor(private val context: Context) {
                     emitStatus()
                     return@execute
                 }
-                val info = installer.installedInfo(forProot = preferProot)
-                if (info == null) {
-                    remoteControlPhase = "error"
-                    remoteControlUrl = null
-                    remoteControlError = if (preferProot) {
-                        "PRoot Ubuntu 环境尚未安装，请先在「本机引擎」安装并登录。"
-                    } else {
-                        "Antigravity CLI 尚未安装，请先在「本机引擎」安装并登录。"
+                useDroidspaces = runtimeMode == DroidspacesRuntime.MODE_DROIDSPACES
+                activeDsConfig = droidspacesConfig
+                useProot = runtimeMode == "proot" && installer.isProotInstalled()
+                if (!useDroidspaces) {
+                    val info = installer.installedInfo(forProot = preferProot)
+                    if (info == null) {
+                        remoteControlPhase = "error"
+                        remoteControlUrl = null
+                        remoteControlError = if (preferProot) {
+                            "PRoot Ubuntu 环境尚未安装，请先在「本机引擎」安装并登录。"
+                        } else {
+                            "Antigravity CLI 尚未安装，请先在「本机引擎」安装并登录。"
+                        }
+                        emitStatus()
+                        return@execute
                     }
-                    emitStatus()
-                    return@execute
-                }
-                useProot = preferProot && installer.isProotInstalled()
-                if (!useProot && (!installer.agyBinary.exists() || !installer.agyBinary.canExecute())) {
-                    remoteControlPhase = "error"
-                    remoteControlUrl = null
-                    remoteControlError = "本机 agy 可执行文件缺失，请在「本机引擎」重新安装。"
-                    emitStatus()
-                    return@execute
+                    if (!useProot && (!installer.agyBinary.exists() || !installer.agyBinary.canExecute())) {
+                        remoteControlPhase = "error"
+                        remoteControlUrl = null
+                        remoteControlError = "本机 agy 可执行文件缺失，请在「本机引擎」重新安装。"
+                        emitStatus()
+                        return@execute
+                    }
                 }
                 remoteControlPhase = "starting"
                 remoteControlConfirmed = false
@@ -642,6 +854,16 @@ class RuntimeController private constructor(private val context: Context) {
             var launchedProc: AgyRemoteControlProcess? = null
             try {
                 lateinit var proc: AgyRemoteControlProcess
+                if (useDroidspaces) {
+                    val probed = DroidspacesRuntime.probe(activeDsConfig)
+                    synchronized(lock) { droidspacesProbe = probed }
+                    if (!probed.containerRunning || !probed.agyInstalled) {
+                        throw IllegalStateException(
+                            probed.error ?: "Droidspaces 容器「${activeDsConfig.effectiveContainerName}」中尚未安装 agy",
+                        )
+                    }
+                    probed.agyResolvedPath?.let { activeDsConfig = activeDsConfig.copy(agyPath = it) }
+                }
                 proc = AgyRemoteControlProcess(
                     context = context,
                     installer = installer,
@@ -650,6 +872,8 @@ class RuntimeController private constructor(private val context: Context) {
                     phoneStorageMounted = mountStorage,
                     extraWorkspaceBinds = binds,
                     initialWorkingDir = startDir,
+                    useDroidspaces = useDroidspaces,
+                    droidspacesConfig = activeDsConfig,
                     listener = object : AgyRemoteControlProcess.Listener {
                         override fun onLog(line: String, stream: String) {
                             appendLog(line, stream)
@@ -793,8 +1017,15 @@ class RuntimeController private constructor(private val context: Context) {
     ) {
         quotaWorker.execute {
             try {
-                val (currentAuth, useProot) = synchronized(lock) {
-                    authConfig to (preferProot && installer.isProotAvailable())
+                val currentAuth: AgyAuthHelper.AuthConfig
+                val useProot: Boolean
+                val useDroidspaces: Boolean
+                val dsConfig: DroidspacesRuntime.Config
+                synchronized(lock) {
+                    currentAuth = authConfig
+                    useDroidspaces = runtimeMode == DroidspacesRuntime.MODE_DROIDSPACES
+                    dsConfig = droidspacesConfig
+                    useProot = !useDroidspaces && preferProot && installer.isProotAvailable()
                 }
                 val res = ConversationCleaner.scanEmptyConversations(
                     context = context,
@@ -803,6 +1034,8 @@ class RuntimeController private constructor(private val context: Context) {
                     useProot = useProot,
                     excludeIds = excludeIds.toSet(),
                     knownNonEmptyIds = knownNonEmptyIds.toSet(),
+                    useDroidspaces = useDroidspaces,
+                    droidspacesConfig = dsConfig,
                 )
                 callback(
                     Result.success(
@@ -827,19 +1060,23 @@ class RuntimeController private constructor(private val context: Context) {
         quotaWorker.execute {
             var restartedRemoteControl = false
             try {
-                val (currentAuth, useProot, pausedRc) = synchronized(lock) {
+                val currentAuth: AgyAuthHelper.AuthConfig
+                val useProot: Boolean
+                val useDroidspaces: Boolean
+                val dsConfig: DroidspacesRuntime.Config
+                val pausedRc: AgyRemoteControlProcess?
+                synchronized(lock) {
                     val rcRunning = remoteControlProcess?.isAlive() == true &&
                         (remoteControlPhase == "running" || remoteControlPhase == "starting")
-                    val detachedRc = if (rcRunning && sessionIds.isNotEmpty()) {
+                    pausedRc = if (rcRunning && sessionIds.isNotEmpty()) {
                         detachRemoteControlLocked()
                     } else {
                         null
                     }
-                    Triple(
-                        authConfig,
-                        preferProot && installer.isProotAvailable(),
-                        detachedRc,
-                    )
+                    currentAuth = authConfig
+                    useDroidspaces = runtimeMode == DroidspacesRuntime.MODE_DROIDSPACES
+                    dsConfig = droidspacesConfig
+                    useProot = !useDroidspaces && preferProot && installer.isProotAvailable()
                 }
                 if (pausedRc != null) {
                     // Stop Remote Control daemon BEFORE pruning conversation_summaries.db and
@@ -855,6 +1092,8 @@ class RuntimeController private constructor(private val context: Context) {
                     useProot = useProot,
                     sessionIds = sessionIds,
                     onlyEmpty = onlyEmpty,
+                    useDroidspaces = useDroidspaces,
+                    droidspacesConfig = dsConfig,
                 )
                 if (restartedRemoteControl) {
                     startRemoteControl()
@@ -887,15 +1126,41 @@ class RuntimeController private constructor(private val context: Context) {
      */
     fun startOAuthLogin() {
         worker.execute {
-            val useProot = synchronized(lock) { preferProot && installer.isProotInstalled() }
+            val useDroidspaces: Boolean
+            val useProot: Boolean
+            var dsConfig: DroidspacesRuntime.Config
+            synchronized(lock) {
+                useDroidspaces = runtimeMode == DroidspacesRuntime.MODE_DROIDSPACES
+                dsConfig = droidspacesConfig
+                useProot = !useDroidspaces && preferProot && installer.isProotInstalled()
+            }
             val binary = installer.agyBinary
-            if (!useProot && (!binary.exists() || !binary.canExecute())) {
+            if (!useDroidspaces && !useProot && (!binary.exists() || !binary.canExecute())) {
                 appendLog("[auth] cannot login: agy binary not installed", "error")
                 return@execute
             }
+            if (useDroidspaces) {
+                val probed = DroidspacesRuntime.probe(dsConfig)
+                synchronized(lock) { droidspacesProbe = probed }
+                if (!probed.containerRunning || !probed.agyInstalled) {
+                    appendLog("[auth] cannot login in Droidspaces: ${probed.error ?: "agy not installed"}", "error")
+                    return@execute
+                }
+                probed.agyResolvedPath?.let { dsConfig = dsConfig.copy(agyPath = it) }
+            }
             stopLoginProcess()
             try {
-                val cmd = if (useProot) {
+                val cmd = if (useDroidspaces) {
+                    DroidspacesRuntime.buildRunCommand(
+                        config = dsConfig,
+                        guestEnv = mapOf(
+                            "SSH_CONNECTION" to "127.0.0.1 0 127.0.0.1 22",
+                            "NO_BROWSER" to "1",
+                        ),
+                        forwardStdin = true,
+                        guestArgs = listOf(dsConfig.effectiveAgyPath, "acp", "--login"),
+                    )
+                } else if (useProot) {
                     AgyProcess.buildProotCommand(
                         installer = installer,
                         guestWorkDir = "/root/workspace",
@@ -957,6 +1222,12 @@ class RuntimeController private constructor(private val context: Context) {
                         appendLog("[auth] login process finished (code=$code)", "system")
                         emit(mapOf("type" to "oauthDone", "exitCode" to code))
                         stopLoginProcess(expected = proc)
+                        if (useDroidspaces) {
+                            val refreshed = runCatching { DroidspacesRuntime.probe(dsConfig) }.getOrNull()
+                            if (refreshed != null) {
+                                synchronized(lock) { droidspacesProbe = refreshed }
+                            }
+                        }
                         emitStatus()
                     }
                 }, "agy-oauth-reader").apply { isDaemon = true }.start()
@@ -990,9 +1261,13 @@ class RuntimeController private constructor(private val context: Context) {
         quotaWorker.execute {
             val currentAuth: AgyAuthHelper.AuthConfig
             val useProot: Boolean
+            val useDroidspaces: Boolean
+            var dsConfig: DroidspacesRuntime.Config
             synchronized(lock) {
                 currentAuth = authConfig
-                useProot = preferProot && installer.isProotAvailable()
+                useDroidspaces = runtimeMode == DroidspacesRuntime.MODE_DROIDSPACES
+                dsConfig = droidspacesConfig
+                useProot = !useDroidspaces && preferProot && installer.isProotAvailable()
             }
 
             if (currentAuth.mode == AgyAuthHelper.MODE_GEMINI_API_KEY && currentAuth.apiKey.isNotBlank()) {
@@ -1009,9 +1284,18 @@ class RuntimeController private constructor(private val context: Context) {
                 return@execute
             }
 
-            if (!useProot && (!installer.agyBinary.exists() || !installer.agyBinary.canExecute())) {
+            if (!useDroidspaces && !useProot && (!installer.agyBinary.exists() || !installer.agyBinary.canExecute())) {
                 callback(Result.failure(IllegalStateException("Antigravity CLI 尚未安装")))
                 return@execute
+            }
+            if (useDroidspaces) {
+                val probed = DroidspacesRuntime.probe(dsConfig)
+                synchronized(lock) { droidspacesProbe = probed }
+                if (!probed.containerRunning || !probed.agyInstalled) {
+                    callback(Result.failure(IllegalStateException(probed.error ?: "Droidspaces 容器中未安装 agy")))
+                    return@execute
+                }
+                probed.agyResolvedPath?.let { dsConfig = dsConfig.copy(agyPath = it) }
             }
 
             var proc: Process? = null
@@ -1019,7 +1303,18 @@ class RuntimeController private constructor(private val context: Context) {
             var errReader: Thread? = null
             try {
                 installer.ensureDirectories()
-                val cmd = if (useProot) {
+                val cmd = if (useDroidspaces) {
+                    DroidspacesRuntime.buildRunCommand(
+                        config = dsConfig,
+                        guestEnv = mapOf("NO_BROWSER" to "1"),
+                        forwardStdin = false,
+                        guestArgs = listOf(
+                            dsConfig.effectiveAgyPath,
+                            "-p", "/usage",
+                            "--output-format", "json",
+                        ),
+                    )
+                } else if (useProot) {
                     AgyProcess.buildProotCommand(
                         installer = installer,
                         guestWorkDir = "/root/workspace",
@@ -1147,10 +1442,14 @@ class RuntimeController private constructor(private val context: Context) {
         worker.execute {
             val storageOn: Boolean
             val useProot: Boolean
+            val useDroidspaces: Boolean
+            val dsContainer: String?
             val phoneCtrl: Boolean
             synchronized(lock) {
                 storageOn = phoneStorageEnabled
-                useProot = preferProot && installer.isProotAvailable()
+                useDroidspaces = runtimeMode == DroidspacesRuntime.MODE_DROIDSPACES
+                dsContainer = if (useDroidspaces) droidspacesConfig.effectiveContainerName else null
+                useProot = !useDroidspaces && preferProot && installer.isProotAvailable()
                 phoneCtrl = phoneControlEnabled
             }
             val mounted = storageOn && PhoneStorage.isGranted(context)
@@ -1161,6 +1460,8 @@ class RuntimeController private constructor(private val context: Context) {
                 useProot = useProot,
                 phoneStorageMounted = mounted,
                 phoneControlEnabled = phoneCtrl,
+                useDroidspaces = useDroidspaces,
+                droidspacesContainer = dsContainer,
             )
             emitStatus()
         }
@@ -1226,10 +1527,43 @@ class RuntimeController private constructor(private val context: Context) {
     }
 
     private fun refreshInstalledStateLocked() {
+        if (runtimeMode == DroidspacesRuntime.MODE_DROIDSPACES) {
+            executionMode = DroidspacesRuntime.MODE_DROIDSPACES
+            val probed = droidspacesProbe
+            if (probed != null) {
+                installedVersion = if (probed.agyInstalled) (probed.agyVersion ?: "installed") else null
+                phase = when {
+                    probed.agyInstalled && probed.containerRunning -> "installed"
+                    !probed.suAvailable || !probed.binaryFound || !probed.containerRunning -> {
+                        lastError = probed.error
+                        "error"
+                    }
+                    else -> "notInstalled"
+                }
+            } else {
+                val cachedVer = readCachedDroidspacesVersion()
+                installedVersion = cachedVer
+                phase = if (cachedVer != null) "installed" else "notInstalled"
+            }
+            return
+        }
         val info = installer.installedInfo(forProot = preferProot)
         executionMode = if (preferProot) "proot" else "native_bionic"
         installedVersion = info?.version
         phase = if (info != null) "installed" else "notInstalled"
+    }
+
+    private fun readCachedDroidspacesVersion(): String? {
+        val f = installer.droidspacesVersionFile
+        if (!f.isFile) return null
+        return runCatching {
+            val json = org.json.JSONObject(f.readText())
+            val cachedContainer = json.optString("container", "")
+            if (cachedContainer.isNotEmpty() && cachedContainer != droidspacesConfig.effectiveContainerName) {
+                return null
+            }
+            json.optString("version", "").takeIf { it.isNotBlank() }
+        }.getOrNull()
     }
 
     private fun appendLog(line: String, stream: String) {
@@ -1256,7 +1590,19 @@ class RuntimeController private constructor(private val context: Context) {
         private const val MAX_RC_LOG_LINES = 60
         private const val RC_LOG_STATUS_THROTTLE_MS = 400L
         private const val PREFS_NAME = "agy_runtime_prefs"
+        private const val K_RUNTIME_MODE = "runtime_mode"
         private const val K_PREFER_PROOT = "prefer_proot"
+        private const val K_DS_CONTAINER = "droidspaces_container"
+        private const val K_DS_USER = "droidspaces_user"
+        private const val K_DS_BIN = "droidspaces_bin"
+        private const val K_DS_AGY = "droidspaces_agy_path"
+        private const val K_DS_WORKDIR = "droidspaces_workdir"
+
+        private fun normalizeRuntimeMode(raw: String?): String = when (raw?.trim()) {
+            DroidspacesRuntime.MODE_DROIDSPACES -> DroidspacesRuntime.MODE_DROIDSPACES
+            "proot" -> "proot"
+            else -> "native_bionic"
+        }
         private const val K_PHONE_STORAGE = "phone_storage"
         private const val K_AGENT_MODE = "agent_mode"
         private const val K_TOOL_PERMISSION = "tool_permission"

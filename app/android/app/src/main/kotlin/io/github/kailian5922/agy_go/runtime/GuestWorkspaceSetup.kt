@@ -18,13 +18,18 @@ object GuestWorkspaceSetup {
         useProot: Boolean,
         phoneStorageMounted: Boolean,
         phoneControlEnabled: Boolean,
+        useDroidspaces: Boolean = false,
+        droidspacesContainer: String? = null,
     ) {
-        val envDesc = if (useProot) {
-            "Ubuntu 24.04 Linux 环境（PRoot，免 Root）"
-        } else {
-            "Android 原生 Bionic 运行环境（免 Root、免 PRoot）"
+        val envDesc = when {
+            useDroidspaces -> {
+                val cname = droidspacesContainer?.trim()?.takeIf { it.isNotEmpty() } ?: DroidspacesRuntime.DEFAULT_CONTAINER_NAME
+                "Droidspaces 原生 Linux 容器（$cname，Root 内核命名空间，无 PRoot 损耗）"
+            }
+            useProot -> "Ubuntu 24.04 Linux 环境（PRoot，免 Root）"
+            else -> "Android 原生 Bionic 运行环境（免 Root、免 PRoot）"
         }
-        val storageRoot = if (useProot) PhoneStorage.GUEST_PATH else PhoneStorage.hostRoot()
+        val storageRoot = if (useProot && !useDroidspaces) PhoneStorage.GUEST_PATH else PhoneStorage.hostRoot()
 
         val storageBlock = if (phoneStorageMounted) {
             """
@@ -36,7 +41,11 @@ object GuestWorkspaceSetup {
             """.trimMargin()
         }
 
-        val toolEnvBlock = if (useProot) {
+        val toolEnvBlock = if (useDroidspaces) {
+            """
+            |- 当前运行在 Droidspaces 原生 Linux 容器中，具备完整原生内核性能、GNU `bash`、`apt` 与完整 Linux 工具链（`git`、`python3`、`curl` 等，可按需 `apt` 安装扩展）。
+            """.trimMargin()
+        } else if (useProot) {
             """
             |- 当前处于 Ubuntu 24.04 PRoot Linux 容器中，具备完整 GNU `bash` 与 `apt` 包管理（已预置 `APT::Sandbox::User "root"` 与系统 CA 证书），可按需安装 `git`、`python3`、`nodejs`/`npm`、`curl`、`ripgrep` 等工具。
             """.trimMargin()

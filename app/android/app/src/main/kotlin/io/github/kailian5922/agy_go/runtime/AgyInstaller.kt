@@ -94,6 +94,8 @@ class AgyInstaller(private val context: Context) {
     val prootAgyBinary: File get() = File(prootRootfsDir, "usr/local/bin/agy")
     val legacyProotAgyBinary: File get() = File(homeDir, ".local/bin/agy")
     val prootVersionFile: File get() = File(prootDir, "version.json")
+    val droidspacesDir: File get() = File(runtimeRoot, "droidspaces")
+    val droidspacesVersionFile: File get() = File(droidspacesDir, "version.json")
 
     fun primaryAbi(): String = Build.SUPPORTED_ABIS.firstOrNull() ?: "unknown"
 
@@ -278,6 +280,83 @@ class AgyInstaller(private val context: Context) {
             listener.onProgress("done", 1.0, "已安装原生 agy ${manifest.version}")
             listener.onLog("[installer] native ready at ${agyBinary.absolutePath}")
             return InstalledInfo(manifest.version, manifest.platform, agyBinary.absolutePath)
+        } finally {
+            deleteRecursivelyNoFollow(stagingDir)
+        }
+    }
+
+    /**
+     * Downloads and SHA-512 verifies the official Google Linux `agy` binary and installs it
+     * directly into the configured Droidspaces container without downloading any PRoot rootfs.
+     */
+    fun installDroidspacesAgy(
+        listener: ProgressListener,
+        config: DroidspacesRuntime.Config,
+    ): InstalledInfo {
+        val linuxPlatform = prootPlatformForDevice()
+            ?: throw UnsupportedOperationException("Droidspaces 模式仅支持 arm64-v8a / x86_64（当前 ABI: ${primaryAbi()}）")
+
+        ensureDirectories()
+        droidspacesDir.mkdirs()
+
+        listener.onProgress("probe", 0.05, "正在检查 Droidspaces 容器 ${config.effectiveContainerName}…")
+        val probe = DroidspacesRuntime.probe(config)
+        if (!probe.suAvailable) {
+            throw IllegalStateException(probe.error ?: "未获取到 Root 权限，请在 KernelSU / Magisk 中授权")
+        }
+        if (!probe.binaryFound) {
+            throw IllegalStateException(probe.error ?: "未找到 Droidspaces 二进制：${config.effectiveBinaryPath}")
+        }
+        if (!probe.containerRunning) {
+            throw IllegalStateException(probe.error ?: "Droidspaces 容器「${config.effectiveContainerName}」未运行")
+        }
+
+        val stagingDir = File(context.cacheDir, "agy-droidspaces-staging").apply {
+            deleteRecursivelyNoFollow(this)
+            mkdirs()
+        }
+
+        try {
+            listener.onProgress("manifest", 0.12, "正在获取官方 Linux 版 agy 清单 ($linuxPlatform)…")
+            listener.onLog("[droidspaces-installer] fetching manifest for $linuxPlatform")
+            val manifest = fetchManifest(linuxPlatform)
+            listener.onLog("[droidspaces-installer] latest Linux agy: ${manifest.version}")
+
+            val agyArchive = File(stagingDir, "agy-linux.tar.gz")
+            val extractedAgy = File(stagingDir, "antigravity-linux")
+            downloadAndHash(
+                urlString = manifest.url,
+                dest = agyArchive,
+                expectedHash = manifest.sha512,
+                algorithm = "SHA-512",
+                progressStart = 0.15,
+                progressEnd = 0.78,
+                label = "Linux agy ${manifest.version}",
+                listener = listener,
+            )
+
+            listener.onProgress("extract", 0.82, "正在解压 Linux 版 agy ${manifest.version}…")
+            extractBinaryFromTarGz(agyArchive, extractedAgy)
+            listener.onLog("[droidspaces-installer] extracted ${extractedAgy.length()} bytes")
+
+            listener.onProgress(
+                "install",
+                0.90,
+                "正在写入容器「${config.effectiveContainerName}」:${config.effectiveAgyPath}…",
+            )
+            DroidspacesRuntime.installBinaryIntoContainer(config, extractedAgy)
+            writeVersionMeta(
+                droidspacesVersionFile,
+                manifest,
+                extra = mapOf(
+                    "container" to config.effectiveContainerName,
+                    "agyPath" to config.effectiveAgyPath,
+                ),
+            )
+
+            listener.onProgress("done", 1.0, "已在 Droidspaces 容器安装 agy ${manifest.version}")
+            listener.onLog("[droidspaces-installer] installed ${manifest.version} into ${config.effectiveContainerName}:${config.effectiveAgyPath}")
+            return InstalledInfo(manifest.version, manifest.platform, config.effectiveAgyPath)
         } finally {
             deleteRecursivelyNoFollow(stagingDir)
         }

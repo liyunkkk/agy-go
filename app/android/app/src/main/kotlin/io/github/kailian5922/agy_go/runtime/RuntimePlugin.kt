@@ -54,12 +54,13 @@ class RuntimePlugin(
             "getLogs" -> result.success(controller.recentLogs())
             "install" -> {
                 val mode = call.argument<String>("mode")
-                val forProot = when (mode) {
-                    "proot" -> true
-                    "native_bionic", "native" -> false
+                val normalizedMode = when (mode) {
+                    "droidspaces" -> DroidspacesRuntime.MODE_DROIDSPACES
+                    "proot" -> "proot"
+                    "native_bionic", "native" -> "native_bionic"
                     else -> null
                 }
-                controller.installOrUpdate(forProot = forProot)
+                controller.installOrUpdate(modeOverride = normalizedMode)
                 result.success(null)
             }
             "checkUpdate" -> {
@@ -116,6 +117,34 @@ class RuntimePlugin(
                 val enabled = call.argument<Boolean>("enabled") ?: false
                 controller.setPreferProot(enabled)
                 result.success(null)
+            }
+            "setRuntimeMode" -> {
+                val mode = call.argument<String>("mode") ?: "native_bionic"
+                controller.setRuntimeMode(mode)
+                result.success(null)
+            }
+            "setDroidspacesConfig" -> {
+                val containerName = call.argument<String>("containerName") ?: DroidspacesRuntime.DEFAULT_CONTAINER_NAME
+                val user = call.argument<String>("user") ?: ""
+                val binaryPath = call.argument<String>("binaryPath") ?: DroidspacesRuntime.DEFAULT_BINARY_PATH
+                val agyPath = call.argument<String>("agyPath") ?: DroidspacesRuntime.DEFAULT_AGY_PATH
+                val workdir = call.argument<String>("workdir") ?: DroidspacesRuntime.DEFAULT_WORKDIR
+                controller.setDroidspacesConfig(
+                    containerName = containerName,
+                    user = user,
+                    binaryPath = binaryPath,
+                    agyPath = agyPath,
+                    workdir = workdir,
+                )
+                result.success(null)
+            }
+            "listDroidspacesContainers" -> {
+                controller.listDroidspacesContainers { outcome ->
+                    mainHandler.post {
+                        outcome.onSuccess { result.success(it) }
+                            .onFailure { result.error("DROIDSPACES_PROBE_FAILED", it.message, null) }
+                    }
+                }
             }
             "setPhoneStorage" -> {
                 val enabled = call.argument<Boolean>("enabled") ?: false

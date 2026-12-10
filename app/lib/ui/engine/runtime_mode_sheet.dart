@@ -42,18 +42,22 @@ Future<LocalRuntimeMode?> showRuntimeModePickerSheet(
         final theme = Theme.of(sheet);
         final dsh = DshColors.of(sheet);
         final status = ref.read(localRuntimeProvider).status;
-        final isSelectedInstalled = selected == LocalRuntimeMode.proot
-            ? status.prootInstalled
-            : status.nativeInstalled;
+        final isSelectedInstalled = switch (selected) {
+          LocalRuntimeMode.proot => status.prootInstalled,
+          LocalRuntimeMode.droidspaces => status.droidspacesInstalled,
+          LocalRuntimeMode.nativeBionic => status.nativeInstalled,
+        };
         final isBusy = status.phase.isBusy;
 
         final primaryLabel = isSelectedInstalled
             ? (isFirstLaunch
                   ? '使用${selected.label}并启动'
                   : '切换至${selected.label}')
-            : (selected == LocalRuntimeMode.proot
-                  ? '选择并下载 PRoot Ubuntu + agy'
-                  : '选择并安装官方原生 agy');
+            : switch (selected) {
+                LocalRuntimeMode.proot => '选择并下载 PRoot Ubuntu + agy',
+                LocalRuntimeMode.droidspaces => '选择并安装 Linux agy 到容器',
+                LocalRuntimeMode.nativeBionic => '选择并安装官方原生 agy',
+              };
 
         return SafeArea(
           top: false,
@@ -67,7 +71,7 @@ Future<LocalRuntimeMode?> showRuntimeModePickerSheet(
                 Padding(
                   padding: const EdgeInsets.fromLTRB(16, 0, 16, 14),
                   child: Text(
-                    '两种模式共享同一套 Google 登录态、工作区与 MCP / Skills / Agents / Hooks 配置，后续随时可在「设置 › 本机运行模式」中切换。',
+                    '三种模式共享同一套 Google 登录态与 MCP / Skills / Agents / Hooks 配置，后续随时可在「本机引擎」或「设置 › 本机运行模式」中切换。',
                     style: theme.textTheme.bodySmall?.copyWith(
                       color: dsh.textTertiary,
                       height: 1.45,
@@ -130,6 +134,32 @@ Future<LocalRuntimeMode?> showRuntimeModePickerSheet(
                             : null,
                         onTap: () =>
                             setState(() => selected = LocalRuntimeMode.proot),
+                      ),
+                      const SizedBox(height: 12),
+                      _RuntimeModeOptionCard(
+                        icon: AppIcons.engine,
+                        tintColor: dsh.info,
+                        title: 'Droidspaces 容器（Root 原生 Linux）',
+                        badgeLabel: status.droidspacesInstalled
+                            ? '已就绪 · ${status.droidspacesContainer}${status.droidspacesVersion != null ? ' v${status.droidspacesVersion}' : ''}'
+                            : status.droidspacesAvailable
+                            ? '容器运行中 · ${status.droidspacesContainer}'
+                            : '需 Root · 复用已有容器',
+                        badgeTone: status.droidspacesInstalled
+                            ? StatusTone.ok
+                            : status.droidspacesAvailable
+                            ? StatusTone.busy
+                            : StatusTone.idle,
+                        bullets: const [
+                          '复用手机现有的 Droidspaces 容器，无需再多装一套 Ubuntu，彻底节省空间',
+                          '原生内核命名空间直跑、零 PRoot ptrace 损耗，Host 网络天然打通本机 MCP 控机',
+                          '需先在 KernelSU / Magisk 授予 Root 权限，并确保目标容器正在运行',
+                        ],
+                        selected: selected == LocalRuntimeMode.droidspaces,
+                        enabled: true,
+                        onTap: () => setState(
+                          () => selected = LocalRuntimeMode.droidspaces,
+                        ),
                       ),
                       const SizedBox(height: 16),
                       FilledButton.icon(

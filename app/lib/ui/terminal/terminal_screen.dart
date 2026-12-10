@@ -116,6 +116,62 @@ class _TerminalScreenState extends ConsumerState<TerminalScreen> {
 
     final runtime = ref.read(localRuntimeProvider).status;
     final cwd = ref.read(effectiveWorkingDirProvider);
+    if (runtime.executionMode == 'droidspaces') {
+      final container = runtime.droidspacesContainer;
+      final dsBin = runtime.droidspacesBinPath;
+      final dsUser = runtime.droidspacesUser.trim();
+      final guestCwd = (!cwd.startsWith('/data/user/') &&
+              !cwd.startsWith('/data/data/') &&
+              cwd.startsWith('/'))
+          ? cwd
+          : runtime.droidspacesWorkdir;
+      _terminal.write('Droidspaces 容器终端 ($container) · 工作区: $guestCwd\r\n');
+      try {
+        String sq(String s) => "'${s.replaceAll("'", "'\"'\"'")}'";
+        final suPath = await File('/system/bin/su').exists()
+            ? '/system/bin/su'
+            : 'su';
+        final inner =
+            'if [ -d ${sq(guestCwd)} ]; then cd ${sq(guestCwd)}; else mkdir -p ${sq(runtime.droidspacesWorkdir)} && cd ${sq(runtime.droidspacesWorkdir)}; fi; exec \${SHELL:-/bin/bash} -i';
+        final dsCmd = <String>[
+          sq(dsBin),
+          '--name=${sq(container)}',
+          if (dsUser.isNotEmpty) '--user=${sq(dsUser)}',
+          '--stdin',
+          'run',
+          '--',
+          'sh',
+          '-c',
+          sq(inner),
+        ].join(' ');
+        final proc = await Process.start(suPath, ['-c', dsCmd]);
+        if (!mounted || gen != _attachGen) {
+          proc.kill();
+          return;
+        }
+        _localShell = proc;
+        _subs.add(
+          proc.stdout.listen((bytes) {
+            _terminal.write(
+              utf8.decode(bytes, allowMalformed: true).replaceAll('\n', '\r\n'),
+            );
+          }),
+        );
+        _subs.add(
+          proc.stderr.listen((bytes) {
+            _terminal.write(
+              utf8.decode(bytes, allowMalformed: true).replaceAll('\n', '\r\n'),
+            );
+          }),
+        );
+        _terminal.onOutput = (data) => _handleNonPtyOutput(proc, data);
+        return;
+      } catch (e) {
+        if (!mounted || gen != _attachGen) return;
+        _terminal.write('Droidspaces 终端启动失败，回退至本机 Shell：$e\r\n');
+      }
+    }
+
     final useProotShell = runtime.executionMode == 'proot' &&
         runtime.prootInstalled &&
         (runtime.prootBinPath?.isNotEmpty ?? false) &&
