@@ -1287,8 +1287,7 @@ class PhoneMcpServer(
                 proc.destroyForcibly()
                 runCatching { proc.inputStream.close() }
                 reader.join(500)
-                return toolText("Host root shell timed out after ${timeoutSec}s.
-$out", isError = true)
+                return toolText("Host root shell timed out after ${timeoutSec}s.\n$out", isError = true)
             }
             reader.join(1000)
             val code = proc.exitValue()
