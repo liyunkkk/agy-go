@@ -705,6 +705,11 @@ class PhoneController private constructor(private val appContext: Context) {
                 !enabled -> "手机操控总开关尚未开启"
                 !probeOk -> probeDetail
                 !configOk -> "MCP 配置文件未同步，请重试开关或重启引擎"
+                !backendReady && backendMode == PhoneBackendMode.ROOT && !shizukuStatus.rootAvailable ->
+                    "已选仅 Root 后端，但尚未获得 KernelSU / Magisk Root 授权"
+                !backendReady && backendMode == PhoneBackendMode.ROOT ->
+                    shizuku.lastErrorMessage?.takeIf { it.isNotBlank() }
+                        ?: "Root 特权引擎尚未连接，请点击「Root 权限已就绪 · 点击立即启动引擎」"
                 !backendReady && backendMode == PhoneBackendMode.SHIZUKU && !shizukuStatus.installed ->
                     "已选仅 Shizuku 后端，但尚未安装 Shizuku"
                 !backendReady && backendMode == PhoneBackendMode.SHIZUKU && !shizukuStatus.running ->

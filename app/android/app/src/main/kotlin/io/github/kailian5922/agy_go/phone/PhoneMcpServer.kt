@@ -1022,8 +1022,8 @@ class PhoneMcpServer(
                     if (createdId <= 0) {
                         val detail = shizuku.lastErrorMessage?.takeIf { it.isNotBlank() }
                         toolText(
-                            if (detail != null) "Failed to create virtual display via Shizuku: $detail"
-                            else "Failed to create virtual display via Shizuku.",
+                            if (detail != null) "创建后台虚拟屏失败：$detail"
+                            else "创建后台虚拟屏失败（请确认 Root 或 Shizuku 特权引擎已连接）。",
                             isError = true,
                         )
                     } else {
