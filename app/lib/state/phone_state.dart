@@ -689,7 +689,9 @@ class PhoneControlController extends Notifier<PhoneControlState> {
         'clearShellHistory',
       );
       if (raw != null && ref.mounted) _applyStatusMap(raw);
-    } on MissingPluginException {}
+    } on MissingPluginException {
+      // Non-Android / unit test environment.
+    }
   }
 
   Future<bool> requestShizukuPermission() async {

@@ -1453,7 +1453,9 @@ class ChatController extends Notifier<ChatState> {
         clearModelError: true,
       );
       final sessionsState = ref.read(sessionsProvider);
-      final loadedSession = sessionsState.sessionById(handle.sessionId);
+      final loadedSession = sessionsState.sessions
+          .where((s) => s.sessionId == handle.sessionId)
+          .firstOrNull;
       final loadedTitle = loadedSession != null
           ? sessionsState.displayTitle(loadedSession)
           : null;

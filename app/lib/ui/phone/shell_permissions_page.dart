@@ -201,7 +201,9 @@ class _ShellPermissionsPageState extends ConsumerState<ShellPermissionsPage> {
                 mainAxisSize: MainAxisSize.min,
                 children: [
                   StatusDot(
-                    color: phone.rootAvailable ? dsh.success : dsh.warning,
+                    tone: phone.rootAvailable
+                        ? StatusTone.ok
+                        : StatusTone.warn,
                   ),
                   const SizedBox(width: 6),
                   Text(
