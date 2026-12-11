@@ -1461,7 +1461,7 @@ class PhoneMcpServer(
         // Best-effort mirror into /storage/emulated/0/Download/agy-worker/ if accessible on host.
         var downloadMirrorPath: String? = null
         runCatching {
-            val outDir = PhoneStorage.outputDir()
+            val outDir = File(PhoneStorage.outputDir())
             if (outDir.exists() || outDir.mkdirs()) {
                 val mirror = File(outDir, safeName)
                 if (mirror.canonicalPath != stagedFile.canonicalPath) {

@@ -440,7 +440,7 @@ class SystemPlugin(
                         // First try direct write to /storage/emulated/0/Download/agy-worker/
                         var savedPath: String? = null
                         runCatching {
-                            val outDir = PhoneStorage.outputDir()
+                            val outDir = File(PhoneStorage.outputDir())
                             if (outDir.exists() || outDir.mkdirs()) {
                                 val target = File(outDir, safeName)
                                 if (target.canonicalPath != src.canonicalPath) {
