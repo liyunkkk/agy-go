@@ -1315,7 +1315,7 @@ class PhoneMcpServer(
         }
         val baseName = (overrideName.ifBlank { rawPath.substringAfterLast('/') }).ifBlank { "deliverable.bin" }
         val safeName = sanitizeDeliverFileName(baseName)
-        val deliveredDir = File(appContext.filesDir, "delivered").apply { mkdirs() }
+        val deliveredDir = File(context.filesDir, "delivered").apply { mkdirs() }
         pruneDeliveredDir(deliveredDir, maxFiles = 40)
 
         // Add short timestamp prefix if another file with the same name is older,
@@ -1370,7 +1370,7 @@ class PhoneMcpServer(
             if (!RootAccessibilityKeeper.isRootAvailable()) {
                 return toolText("File not found on Android host ($rawPath) and Root is unavailable to read from Droidspaces container.", isError = true)
             }
-            val rtPrefs = appContext.getSharedPreferences("agy_runtime_prefs", Context.MODE_PRIVATE)
+            val rtPrefs = context.getSharedPreferences("agy_runtime_prefs", Context.MODE_PRIVATE)
             val dsCfg = DroidspacesRuntime.Config(
                 containerName = rtPrefs.getString("droidspaces_container", DroidspacesRuntime.DEFAULT_CONTAINER_NAME)
                     ?: DroidspacesRuntime.DEFAULT_CONTAINER_NAME,
