@@ -43,6 +43,7 @@ class PhoneController private constructor(private val appContext: Context) {
     }
     private val listeners = CopyOnWriteArraySet<(Map<String, Any?>) -> Unit>()
     private val auditLog = ArrayDeque<Map<String, Any?>>(120)
+    private val shellAuditLog = ArrayDeque<Map<String, Any?>>(60)
     private val activeToolCalls = AtomicInteger(0)
     private val approvalNotifIds = java.util.concurrent.ConcurrentHashMap<String, Int>()
     private val releaseKeepAliveRunnable = Runnable {
@@ -61,6 +62,64 @@ class PhoneController private constructor(private val appContext: Context) {
     @Volatile var autoRestoreAccessibility: Boolean =
         prefs.getBoolean(KEY_AUTO_RESTORE_A11Y, true)
         private set
+
+    @Volatile var shellMode: ShellMode =
+        ShellMode.of(prefs.getString(KEY_SHELL_MODE, null))
+        private set
+
+    @Volatile var shellSdcardAllowed: Boolean =
+        prefs.getBoolean(KEY_SHELL_SDCARD, false)
+        private set
+
+    fun allowedShellCommands(mode: ShellMode = shellMode): Set<String> {
+        val key = if (mode == ShellMode.SAFE) KEY_SHELL_SAFE_CMDS else KEY_SHELL_FULL_CMDS
+        val saved = prefs.getStringSet(key, null)
+        if (saved != null) return saved.toSet()
+        return if (mode == ShellMode.SAFE) ShellCommands.SAFE_DEFAULT else ShellCommands.DEFAULT_ALLOWED
+    }
+
+    fun setShellMode(rawMode: String?): Map<String, Any?> {
+        val next = ShellMode.of(rawMode)
+        shellMode = next
+        prefs.edit().putString(KEY_SHELL_MODE, next.key).apply()
+        emitStatus()
+        return statusSnapshot()
+    }
+
+    fun setShellAllowedCommands(commands: List<String>): Map<String, Any?> {
+        val clean = commands.map { it.trim().lowercase() }.filter { it.isNotEmpty() }.toSet()
+        val key = if (shellMode == ShellMode.SAFE) KEY_SHELL_SAFE_CMDS else KEY_SHELL_FULL_CMDS
+        prefs.edit().putStringSet(key, clean).apply()
+        emitStatus()
+        return statusSnapshot()
+    }
+
+    fun setShellSdcardAllowed(allowed: Boolean): Map<String, Any?> {
+        shellSdcardAllowed = allowed
+        prefs.edit().putBoolean(KEY_SHELL_SDCARD, allowed).apply()
+        emitStatus()
+        return statusSnapshot()
+    }
+
+    fun clearShellHistory(): Map<String, Any?> {
+        synchronized(shellAuditLog) { shellAuditLog.clear() }
+        emitStatus()
+        return statusSnapshot()
+    }
+
+    private fun shellStatusMap(): Map<String, Any?> {
+        val recent = synchronized(shellAuditLog) { shellAuditLog.toList().reversed() }
+        return mapOf(
+            "mode" to shellMode.key,
+            "allowed" to allowedShellCommands(shellMode).sorted(),
+            "sdcardAllowed" to (shellMode == ShellMode.FULL || shellSdcardAllowed),
+            "sdcardPref" to shellSdcardAllowed,
+            "groups" to ShellCommands.GROUPS,
+            "commands" to ShellCommands.CATALOG,
+            "safeLockedGroups" to ShellCommands.SAFE_LOCKED_GROUPS.sorted(),
+            "recent" to recent,
+        )
+    }
 
     val shizuku = ShizukuPhoneBridge(appContext)
 
@@ -114,6 +173,24 @@ class PhoneController private constructor(private val appContext: Context) {
                     mainHandler.postDelayed(releaseKeepAliveRunnable, 25_000L)
                 }
             }
+        },
+        shellModeProvider = { shellMode },
+        shellAllowedProvider = { allowedShellCommands(shellMode) },
+        shellSdcardProvider = { shellMode == ShellMode.FULL || shellSdcardAllowed },
+        onShellAudit = { mode, cmd, outcome, exitCode, note ->
+            val entry = mapOf<String, Any?>(
+                "atMs" to System.currentTimeMillis(),
+                "mode" to mode.key,
+                "command" to cmd.take(240),
+                "outcome" to outcome,
+                "exitCode" to exitCode,
+                "note" to note,
+            )
+            synchronized(shellAuditLog) {
+                if (shellAuditLog.size >= 60) shellAuditLog.removeFirst()
+                shellAuditLog.addLast(entry)
+            }
+            emitStatus()
         },
     )
 
@@ -718,6 +795,7 @@ class PhoneController private constructor(private val appContext: Context) {
             "mcpClientName" to mcpServer.lastClientName,
             "mcpConfigPath" to mcpConfigFile(installer.homeDir).absolutePath,
             "pendingApprovals" to safetyGate.pendingPrompts(),
+            "shell" to shellStatusMap(),
         )
     }
 
@@ -741,6 +819,10 @@ class PhoneController private constructor(private val appContext: Context) {
         private const val KEY_SAFETY_MODE = "safety_mode"
         private const val KEY_BACKEND_MODE = "backend_mode"
         private const val KEY_AUTO_RESTORE_A11Y = "auto_restore_accessibility"
+        private const val KEY_SHELL_MODE = "shell_mode"
+        private const val KEY_SHELL_SDCARD = "shell_sdcard_allowed"
+        private const val KEY_SHELL_SAFE_CMDS = "shell_allowed_safe"
+        private const val KEY_SHELL_FULL_CMDS = "shell_allowed_full"
         private const val APPROVAL_CHANNEL_ID = "agy_phone_approval"
         private const val APPROVAL_NOTIF_BASE = 42000
 

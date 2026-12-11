@@ -1452,6 +1452,27 @@ class ChatController extends Notifier<ChatState> {
         clearError: true,
         clearModelError: true,
       );
+      final sessionsState = ref.read(sessionsProvider);
+      final loadedSession = sessionsState.sessionById(handle.sessionId);
+      final loadedTitle = loadedSession != null
+          ? sessionsState.displayTitle(loadedSession)
+          : null;
+      if (loadedSession != null &&
+          !sessionsState.customTitles.containsKey(handle.sessionId) &&
+          isLikelyEnglishAutoTitle(loadedTitle)) {
+        final firstZh = state.transcript.items
+            .whereType<UserTranscriptItem>()
+            .map((u) => u.text)
+            .where(containsCjk)
+            .firstOrNull;
+        if (firstZh != null) {
+          unawaited(
+            ref
+                .read(sessionsProvider.notifier)
+                .ensureChineseAutoTitle(handle.sessionId, firstZh),
+          );
+        }
+      }
     } on AcpRpcException catch (e) {
       if (!ref.mounted || _loadGeneration != gen) return;
       state = state.copyWith(
@@ -2049,6 +2070,14 @@ class ChatController extends Notifier<ChatState> {
           ref
               .read(sessionsProvider.notifier)
               .registerCreatedSession(createdInfo, select: false);
+        }
+
+        if (text.isNotEmpty) {
+          unawaited(
+            ref
+                .read(sessionsProvider.notifier)
+                .ensureChineseAutoTitle(sid, text),
+          );
         }
 
         final pendingFolder = ref
@@ -2802,7 +2831,20 @@ class ChatController extends Notifier<ChatState> {
       markStreaming: !current.isLoadingSession,
     );
     if (update case SessionInfoUpdate(:final title?)) {
-      ref.read(sessionsProvider.notifier).updateSessionTitle(notifSid, title);
+      final sessionsNotifier = ref.read(sessionsProvider.notifier);
+      sessionsNotifier.updateSessionTitle(notifSid, title);
+      if (isLikelyEnglishAutoTitle(title)) {
+        final firstZhPrompt = nextTranscript.items
+            .whereType<UserTranscriptItem>()
+            .map((u) => u.text)
+            .where(containsCjk)
+            .firstOrNull;
+        if (firstZhPrompt != null) {
+          unawaited(
+            sessionsNotifier.ensureChineseAutoTitle(notifSid, firstZhPrompt),
+          );
+        }
+      }
     }
 
     var nextLiveTps = current.liveTokensPerSecond;

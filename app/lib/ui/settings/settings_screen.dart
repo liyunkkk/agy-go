@@ -36,6 +36,7 @@ import '../features/agy_customizations_pages.dart';
 import '../features/agy_extensions_pages.dart';
 import '../pet/starling_pet.dart';
 import '../phone/phone_control_screen.dart';
+import '../phone/shell_permissions_page.dart';
 import '../remote/ssh_hosts_screen.dart';
 import '../share/share_screen.dart';
 import '../shell/brand_mark.dart';
@@ -228,6 +229,20 @@ class SettingsScreen extends ConsumerWidget {
                     : null,
               ),
               onTap: () => _push(context, const PhoneControlScreen()),
+            ),
+            SettingsTile(
+              icon: Icons.terminal_rounded,
+              tint: SettingsHues.abilities,
+              title: '终端权限（Shell Root）',
+              value: Text(
+                phone.shell.mode.pillLabel,
+                style: phone.shell.mode == PhoneShellMode.full
+                    ? TextStyle(color: colors.danger)
+                    : phone.shell.mode == PhoneShellMode.safe
+                    ? TextStyle(color: colors.warning)
+                    : null,
+              ),
+              onTap: () => _push(context, const ShellPermissionsPage()),
             ),
             SettingsTile(
               icon: AppIcons.voice,

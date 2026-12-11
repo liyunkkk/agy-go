@@ -232,6 +232,21 @@ class PhonePlugin(
                     result.success(res)
                 }
             }
+            "setShellMode" -> {
+                result.success(controller.setShellMode(call.argument<String>("mode")))
+            }
+            "setShellAllowedCommands" -> {
+                val rawList = call.argument<List<*>>("commands") ?: emptyList<Any>()
+                val cmds = rawList.mapNotNull { it?.toString() }
+                result.success(controller.setShellAllowedCommands(cmds))
+            }
+            "setShellSdcardAllowed" -> {
+                val allow = call.argument<Boolean>("allowed") ?: false
+                result.success(controller.setShellSdcardAllowed(allow))
+            }
+            "clearShellHistory" -> {
+                result.success(controller.clearShellHistory())
+            }
             "listDisplays" -> {
                 controller.listDisplaysAsync { displays ->
                     result.success(displays)

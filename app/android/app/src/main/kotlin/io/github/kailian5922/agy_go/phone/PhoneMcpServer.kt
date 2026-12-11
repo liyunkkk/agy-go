@@ -2,6 +2,7 @@ package io.github.kailian5922.agy_go.phone
 
 import android.content.Context
 import io.github.kailian5922.agy_go.runtime.DroidspacesRuntime
+import io.github.kailian5922.agy_go.runtime.PhoneStorage
 import android.content.Intent
 import android.os.Build
 import android.util.DisplayMetrics
@@ -10,6 +11,8 @@ import org.json.JSONArray
 import org.json.JSONObject
 import java.io.BufferedInputStream
 import java.io.ByteArrayOutputStream
+import java.io.File
+import java.io.FileOutputStream
 import java.net.InetAddress
 import java.net.ServerSocket
 import java.net.Socket
@@ -60,6 +63,10 @@ class PhoneMcpServer(
     private val shizuku: ShizukuPhoneBridge? = null,
     private val backendModeProvider: () -> PhoneBackendMode = { PhoneBackendMode.AUTO },
     private val onToolActivity: ((busy: Boolean) -> Unit)? = null,
+    private val shellModeProvider: () -> ShellMode = { ShellMode.ORIGINAL },
+    private val shellAllowedProvider: () -> Set<String> = { ShellCommands.SAFE_DEFAULT },
+    private val shellSdcardProvider: () -> Boolean = { false },
+    private val onShellAudit: ((mode: ShellMode, command: String, outcome: String, exitCode: Int?, note: String?) -> Unit)? = null,
 ) {
     @Volatile var authToken: String = generateToken()
         private set
@@ -542,7 +549,7 @@ class PhoneMcpServer(
         )
 
         val backend: ActiveBackend = when {
-            toolName == "phone_list_apps" || toolName == "phone_shell" -> ActiveBackend.LOCAL
+            toolName == "phone_list_apps" || toolName == "phone_shell" || toolName == "phone_deliver_file" -> ActiveBackend.LOCAL
             requiresPrivileged -> {
                 if (mode == PhoneBackendMode.ACCESSIBILITY) {
                     onAudit(toolName, "当前仅使用无障碍后端，不支持虚拟屏操作", "error")
@@ -622,7 +629,7 @@ class PhoneMcpServer(
         }
 
         val fgPkg = when {
-            toolName in setOf("phone_list_apps", "phone_list_displays", "phone_create_display", "phone_shell") -> null
+            toolName in setOf("phone_list_apps", "phone_list_displays", "phone_create_display", "phone_shell", "phone_deliver_file") -> null
             displayId == 0 && initialA11y != null -> initialA11y.foregroundPackage()
             backend == ActiveBackend.SHIZUKU -> shizuku?.getForegroundPackage(displayId)
             else -> initialA11y?.foregroundPackage()
@@ -633,6 +640,7 @@ class PhoneMcpServer(
             "phone_screenshot",
             "phone_list_apps",
             "phone_list_displays",
+            "phone_deliver_file",
         )
         val rawInputText = if (toolName == "phone_input_text") args.optStringSafe("text", "") else ""
 
@@ -671,6 +679,7 @@ class PhoneMcpServer(
                 "phone_create_display",
                 "phone_release_display",
                 "phone_shell",
+                "phone_deliver_file",
             )
             if (!skipSnippet) {
                 if (displayId == 0 && initialA11y != null) {
@@ -702,18 +711,20 @@ class PhoneMcpServer(
             }
         }
 
-        val decision = safetyGate.evaluateAndAwait(
-            tool = toolName,
-            isMutating = isMutating,
-            summary = summary,
-            foregroundPackage = fgPkg,
-            screenSnippet = ambientSnippet,
-            targetPackage = targetPkg,
-            targetSnippet = targetSnippet,
-        )
-        if (!decision.allowed) {
-            onAudit(toolName, "$summary (${decision.reason})", "denied")
-            return toolText("Action denied by SafetyGate: ${decision.reason}", isError = true)
+        if (toolName != "phone_shell") {
+            val decision = safetyGate.evaluateAndAwait(
+                tool = toolName,
+                isMutating = isMutating,
+                summary = summary,
+                foregroundPackage = fgPkg,
+                screenSnippet = ambientSnippet,
+                targetPackage = targetPkg,
+                targetSnippet = targetSnippet,
+            )
+            if (!decision.allowed) {
+                onAudit(toolName, "$summary (${decision.reason})", "denied")
+                return toolText("Action denied by SafetyGate: ${decision.reason}", isError = true)
+            }
         }
 
         // Fail-closed post-confirmation checks on both backends.
@@ -726,7 +737,7 @@ class PhoneMcpServer(
             onAudit(toolName, "Root / Shizuku 特权服务在确认期间已断开", "error")
             return toolText("Privileged phone control service disconnected before execution.", isError = true)
         }
-        if (toolName !in setOf("phone_list_apps", "phone_launch_app", "phone_list_displays", "phone_create_display", "phone_release_display", "phone_shell")) {
+        if (toolName !in setOf("phone_list_apps", "phone_launch_app", "phone_list_displays", "phone_create_display", "phone_release_display", "phone_shell", "phone_deliver_file")) {
             val postFgPkg = when {
                 displayId == 0 && svc != null -> svc.foregroundPackage()
                 backend == ActiveBackend.SHIZUKU -> shizuku?.getForegroundPackage(displayId)
@@ -1040,14 +1051,36 @@ class PhoneMcpServer(
                 }
                 "phone_shell" -> {
                     val command = args.optStringSafe("command", "").trim()
-                    val timeoutSec = args.optInt("timeoutSec", 10).coerceIn(1, 30).toLong()
+                    val timeoutSec = args.optInt("timeoutSec", 20).coerceIn(1, 120).toLong()
+                    val shellMode = shellModeProvider()
                     if (command.isEmpty()) {
                         toolText("command is required.", isError = true)
-                    } else if (!RootAccessibilityKeeper.isRootAvailable()) {
-                        toolText("Root access is unavailable on this Android host (grant Root in KernelSU / Magisk).", isError = true)
                     } else {
-                        executeHostRootShell(command, timeoutSec)
+                        val verdict = ShellGuard.judge(
+                            mode = shellMode,
+                            command = command,
+                            allowed = shellAllowedProvider(),
+                            sdcardOn = shellSdcardProvider(),
+                        )
+                        when (verdict) {
+                            is ShellVerdict.Deny -> {
+                                onShellAudit?.invoke(shellMode, command, "denied", null, verdict.reason)
+                                toolText(verdict.reason, isError = true)
+                            }
+                            ShellVerdict.Allow -> {
+                                if (!RootAccessibilityKeeper.isRootAvailable()) {
+                                    val msg = "Android 宿主机 Root 权限不可用，请先在 KernelSU / Magisk 为 AGY Go 授权 Root。"
+                                    onShellAudit?.invoke(shellMode, command, "error", null, msg)
+                                    toolText(msg, isError = true)
+                                } else {
+                                    executeHostRootShell(shellMode, command, timeoutSec)
+                                }
+                            }
+                        }
                     }
+                }
+                "phone_deliver_file" -> {
+                    executeDeliverFile(args)
                 }
                 else -> toolText("Unknown phone tool: $toolName", isError = true)
             }
@@ -1091,6 +1124,12 @@ class PhoneMcpServer(
             "phone_create_display" -> "创建后台虚拟屏幕"
             "phone_release_display" -> "销毁虚拟屏幕 #$displayId"
             "phone_shell" -> "宿主机 Root 命令：${args.optStringSafe("command", "").take(64)}"
+            "phone_deliver_file" -> {
+                val p = args.optStringSafe("filename", "").ifBlank {
+                    args.optStringSafe("path", "").substringAfterLast('/')
+                }
+                "交付文件：$p"
+            }
             else -> name
         }
     }
@@ -1247,63 +1286,298 @@ class PhoneMcpServer(
         put(
             toolDef(
                 "phone_shell",
-                "Execute a command directly on the Android host with Root (su) privileges (e.g. dumpsys, pm, am, settings). Protected by SafetyGate.",
+                "Execute a command directly on the Android host with Root (su) privileges (e.g. dumpsys, pm, am, settings, sqlite3). Governed by the user's 3-tier Terminal Permission mode (original=off, safe=allowlist, full=unrestricted root).",
                 JSONObject()
                     .put("command", JSONObject().put("type", "string").put("description", "Shell command to execute on the Android host via su -c."))
-                    .put("timeoutSec", JSONObject().put("type", "integer").put("description", "Timeout in seconds (1..30, default 10).")),
+                    .put("timeoutSec", JSONObject().put("type", "integer").put("description", "Timeout in seconds (1..120, default 20).")),
                 listOf("command"),
+            ),
+        )
+        put(
+            toolDef(
+                "phone_deliver_file",
+                "Deliver a finished file (e.g. APK, PDF, image, report, zip) to the user as an interactive delivery card in the chat UI. Automatically stages files from either Android host storage or the Droidspaces container so the user can tap to install/open/share/save.",
+                JSONObject()
+                    .put("path", JSONObject().put("type", "string").put("description", "Absolute path to the file (either on Android host or inside the Droidspaces container)."))
+                    .put("description", JSONObject().put("type", "string").put("description", "Short user-facing summary shown under the filename on the delivery card."))
+                    .put("filename", JSONObject().put("type", "string").put("description", "Optional display filename override (defaults to basename of path).")),
+                listOf("path"),
             ),
         )
     }
 
-    private fun executeHostRootShell(command: String, timeoutSec: Long): JSONObject {
-        var proc: Process? = null
-        return try {
-            val suBin = DroidspacesRuntime.findSuBinary()
-            proc = ProcessBuilder(suBin, "-c", command).redirectErrorStream(true).start()
-            runCatching { proc.outputStream.close() }
-            val out = StringBuilder()
-            val maxChars = 32 * 1024
-            val reader = Thread({
-                runCatching {
-                    proc.inputStream.bufferedReader(Charsets.UTF_8).use { r ->
-                        val buf = CharArray(2048)
+    private fun executeDeliverFile(args: JSONObject): JSONObject {
+        val rawPath = args.optStringSafe("path", "").trim()
+        val description = args.optStringSafe("description", "").trim()
+        val overrideName = args.optStringSafe("filename", "").trim()
+        if (rawPath.isEmpty()) {
+            return toolText("path is required.", isError = true)
+        }
+        val baseName = (overrideName.ifBlank { rawPath.substringAfterLast('/') }).ifBlank { "deliverable.bin" }
+        val safeName = sanitizeDeliverFileName(baseName)
+        val deliveredDir = File(appContext.filesDir, "delivered").apply { mkdirs() }
+        pruneDeliveredDir(deliveredDir, maxFiles = 40)
+
+        // Add short timestamp prefix if another file with the same name is older,
+        // or overwrite cleanly so repeated deliveries keep predictable filenames.
+        val stagedFile = File(deliveredDir, safeName)
+        val canonDir = deliveredDir.canonicalPath + File.separator
+        if (!stagedFile.canonicalPath.startsWith(canonDir)) {
+            return toolText("Invalid delivery filename: $safeName", isError = true)
+        }
+
+        val maxBytes = 250L * 1024 * 1024
+        val md = MessageDigest.getInstance("SHA-256")
+        var totalBytes = 0L
+
+        val hostSrc = File(rawPath)
+        if (hostSrc.exists() && hostSrc.isFile && hostSrc.canRead()) {
+            val len = hostSrc.length()
+            if (len > maxBytes) {
+                return toolText("File exceeds 250 MB delivery limit ($len bytes).", isError = true)
+            }
+            if (hostSrc.canonicalPath != stagedFile.canonicalPath) {
+                hostSrc.inputStream().use { input ->
+                    FileOutputStream(stagedFile).use { output ->
+                        val buf = ByteArray(32 * 1024)
                         while (true) {
-                            val n = r.read(buf)
+                            val n = input.read(buf)
                             if (n < 0) break
-                            if (out.length < maxChars) {
-                                val take = (maxChars - out.length).coerceAtMost(n)
-                                out.append(buf, 0, take)
+                            totalBytes += n
+                            if (totalBytes > maxBytes) {
+                                stagedFile.delete()
+                                return toolText("File exceeds 250 MB delivery limit.", isError = true)
                             }
+                            md.update(buf, 0, n)
+                            output.write(buf, 0, n)
                         }
                     }
                 }
-            }, "agy-phone-shell-read").apply {
-                isDaemon = true
-                start()
+            } else {
+                stagedFile.inputStream().use { input ->
+                    val buf = ByteArray(32 * 1024)
+                    while (true) {
+                        val n = input.read(buf)
+                        if (n < 0) break
+                        totalBytes += n
+                        md.update(buf, 0, n)
+                    }
+                }
             }
+        } else {
+            // Pull file from active Droidspaces container via Root `droidspaces run -- cat <path>`.
+            val suBin = DroidspacesRuntime.findSuBinary()
+            if (!RootAccessibilityKeeper.isRootAvailable()) {
+                return toolText("File not found on Android host ($rawPath) and Root is unavailable to read from Droidspaces container.", isError = true)
+            }
+            val rtPrefs = appContext.getSharedPreferences("agy_runtime_prefs", Context.MODE_PRIVATE)
+            val dsCfg = DroidspacesRuntime.Config(
+                containerName = rtPrefs.getString("droidspaces_container", DroidspacesRuntime.DEFAULT_CONTAINER_NAME)
+                    ?: DroidspacesRuntime.DEFAULT_CONTAINER_NAME,
+                user = rtPrefs.getString("droidspaces_user", "") ?: "",
+                binaryPath = rtPrefs.getString("droidspaces_bin", DroidspacesRuntime.DEFAULT_BINARY_PATH)
+                    ?: DroidspacesRuntime.DEFAULT_BINARY_PATH,
+                agyPath = rtPrefs.getString("droidspaces_agy_path", DroidspacesRuntime.DEFAULT_AGY_PATH)
+                    ?: DroidspacesRuntime.DEFAULT_AGY_PATH,
+                workdir = rtPrefs.getString("droidspaces_workdir", DroidspacesRuntime.DEFAULT_WORKDIR)
+                    ?: DroidspacesRuntime.DEFAULT_WORKDIR,
+            )
+            var proc: Process? = null
+            try {
+                val cmd = DroidspacesRuntime.buildRunCommand(
+                    config = dsCfg,
+                    guestArgs = listOf("/bin/cat", rawPath),
+                    guestWorkDir = "/",
+                    guestEnv = emptyMap(),
+                    forwardStdin = false,
+                    suBinary = suBin,
+                )
+                proc = ProcessBuilder(cmd).start()
+                runCatching { proc.outputStream.close() }
+                val errOut = StringBuilder()
+                val errReader = Thread({
+                    runCatching {
+                        proc.errorStream.bufferedReader(Charsets.UTF_8).use { r ->
+                            val buf = CharArray(1024)
+                            while (true) {
+                                val n = r.read(buf)
+                                if (n < 0) break
+                                if (errOut.length < 4096) errOut.append(buf, 0, n)
+                            }
+                        }
+                    }
+                }, "agy-deliver-err").apply {
+                    isDaemon = true
+                    start()
+                }
+                var exceeded = false
+                val outReader = Thread({
+                    runCatching {
+                        FileOutputStream(stagedFile).use { output ->
+                            val buf = ByteArray(32 * 1024)
+                            val input = proc.inputStream
+                            while (true) {
+                                val n = input.read(buf)
+                                if (n < 0) break
+                                totalBytes += n
+                                if (totalBytes > maxBytes) {
+                                    exceeded = true
+                                    break
+                                }
+                                md.update(buf, 0, n)
+                                output.write(buf, 0, n)
+                            }
+                        }
+                    }
+                }, "agy-deliver-out").apply {
+                    isDaemon = true
+                    start()
+                }
+                val finished = proc.waitFor(45, TimeUnit.SECONDS)
+                if (!finished) {
+                    proc.destroyForcibly()
+                    stagedFile.delete()
+                    return toolText("Timed out pulling file from Droidspaces container: $rawPath", isError = true)
+                }
+                outReader.join(3000)
+                errReader.join(1000)
+                if (exceeded) {
+                    stagedFile.delete()
+                    return toolText("File exceeds 250 MB delivery limit.", isError = true)
+                }
+                val code = proc.exitValue()
+                if (code != 0 || totalBytes <= 0L) {
+                    stagedFile.delete()
+                    val detail = errOut.toString().trim().ifEmpty { "exit code $code" }
+                    return toolText("Failed to read file from Droidspaces container ($rawPath): $detail", isError = true)
+                }
+            } catch (t: Throwable) {
+                runCatching { proc?.destroyForcibly() }
+                stagedFile.delete()
+                return toolText("Failed to deliver file: ${t.message ?: t.javaClass.simpleName}", isError = true)
+            }
+        }
+
+        // Best-effort mirror into /storage/emulated/0/Download/agy-worker/ if accessible on host.
+        var downloadMirrorPath: String? = null
+        runCatching {
+            val outDir = PhoneStorage.outputDir()
+            if (outDir.exists() || outDir.mkdirs()) {
+                val mirror = File(outDir, safeName)
+                if (mirror.canonicalPath != stagedFile.canonicalPath) {
+                    stagedFile.inputStream().use { input ->
+                        FileOutputStream(mirror).use { output ->
+                            input.copyTo(output, bufferSize = 32 * 1024)
+                        }
+                    }
+                }
+                if (mirror.exists() && mirror.length() == totalBytes) {
+                    downloadMirrorPath = mirror.absolutePath
+                }
+            }
+        }
+
+        val sha256 = md.digest().joinToString("") { "%02x".format(it) }
+        val mime = inferDeliverMimeType(safeName)
+        val payload = JSONObject()
+            .put("delivered", true)
+            .put("path", rawPath)
+            .put("hostPath", stagedFile.absolutePath)
+            .put("filename", safeName)
+            .put("description", description)
+            .put("sizeBytes", totalBytes)
+            .put("mimeType", mime)
+            .put("sha256", sha256)
+        if (downloadMirrorPath != null) {
+            payload.put("downloadPath", downloadMirrorPath)
+        }
+        return toolText(payload.toString())
+    }
+
+    private fun sanitizeDeliverFileName(raw: String): String {
+        val cleaned = raw
+            .replace(Regex("[/\\\\:\\*\\?\"<>|\\x00-\\x1F]"), "_")
+            .replace("..", "_")
+            .trim()
+            .trim('.')
+        return cleaned.ifBlank { "deliverable_${System.currentTimeMillis()}.bin" }.take(160)
+    }
+
+    private fun pruneDeliveredDir(dir: File, maxFiles: Int) {
+        runCatching {
+            val files = dir.listFiles()?.filter { it.isFile }?.sortedByDescending { it.lastModified() } ?: return
+            for (i in maxFiles until files.size) {
+                files[i].delete()
+            }
+        }
+    }
+
+    private fun inferDeliverMimeType(name: String): String {
+        return when (name.substringAfterLast('.', "").lowercase(Locale.ROOT)) {
+            "apk" -> "application/vnd.android.package-archive"
+            "pdf" -> "application/pdf"
+            "zip", "gz", "tar", "7z" -> "application/zip"
+            "png" -> "image/png"
+            "jpg", "jpeg" -> "image/jpeg"
+            "webp" -> "image/webp"
+            "gif" -> "image/gif"
+            "mp4" -> "video/mp4"
+            "mp3" -> "audio/mpeg"
+            "md", "markdown" -> "text/markdown"
+            "html", "htm" -> "text/html"
+            "json" -> "application/json"
+            "txt", "log", "csv", "yaml", "yml", "xml", "dart", "kt", "py", "sh", "js", "ts" -> "text/plain"
+            else -> "application/octet-stream"
+        }
+    }
+
+    private fun executeHostRootShell(shellMode: ShellMode, command: String, timeoutSec: Long): JSONObject {
+        var proc: Process? = null
+        val outDir = runCatching { context.cacheDir }.getOrNull()
+            ?: File(System.getProperty("java.io.tmpdir") ?: "/data/local/tmp")
+        val outFile = File(outDir, ".agy_shell_${System.nanoTime()}.out")
+        return try {
+            val suBin = DroidspacesRuntime.findSuBinary()
+            proc = ProcessBuilder(suBin, "-c", command)
+                .redirectErrorStream(true)
+                .redirectOutput(outFile)
+                .redirectInput(ProcessBuilder.Redirect.from(File("/dev/null")))
+                .start()
             val finished = proc.waitFor(timeoutSec, TimeUnit.SECONDS)
             if (!finished) {
                 proc.destroyForcibly()
-                runCatching { proc.inputStream.close() }
-                reader.join(500)
-                return toolText("Host root shell timed out after ${timeoutSec}s.\n$out", isError = true)
             }
-            reader.join(1000)
+            val maxBytes = 64 * 1024
+            val rawOut = runCatching {
+                if (!outFile.exists()) {
+                    ""
+                } else if (outFile.length() > maxBytes) {
+                    val buf = ByteArray(maxBytes)
+                    val n = outFile.inputStream().use { it.read(buf) }
+                    String(buf, 0, maxOf(n, 0), Charsets.UTF_8) + "\n…（输出已截断至 64 KB）"
+                } else {
+                    outFile.readText(Charsets.UTF_8)
+                }
+            }.getOrDefault("")
+
+            if (!finished) {
+                onShellAudit?.invoke(shellMode, command, "timeout", null, "超时 ${timeoutSec}s")
+                return toolText("Host root shell timed out after ${timeoutSec}s.\n$rawOut", isError = true)
+            }
             val code = proc.exitValue()
+            onShellAudit?.invoke(shellMode, command, if (code == 0) "ok" else "failed", code, null)
             val payload = JSONObject()
                 .put("exitCode", code)
-                .put("output", out.toString())
+                .put("mode", shellMode.key)
+                .put("output", rawOut)
             toolText(payload.toString(), isError = code != 0)
         } catch (t: Throwable) {
             runCatching { proc?.destroyForcibly() }
-            toolText("Host root shell failed: ${t.message ?: t.javaClass.simpleName}", isError = true)
+            val msg = t.message ?: t.javaClass.simpleName
+            onShellAudit?.invoke(shellMode, command, "error", null, msg)
+            toolText("Host root shell failed: $msg", isError = true)
         } finally {
-            proc?.let { p ->
-                runCatching { p.inputStream.close() }
-                runCatching { p.errorStream.close() }
-                runCatching { p.outputStream.close() }
-            }
+            runCatching { outFile.delete() }
         }
     }
 
@@ -1477,6 +1751,7 @@ class PhoneMcpServer(
             "phone_create_display",
             "phone_release_display",
             "phone_shell",
+            "phone_deliver_file",
         )
 
         internal fun isAllowedOrigin(origin: String?): Boolean {

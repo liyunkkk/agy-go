@@ -198,6 +198,151 @@ class PhoneSelfCheckReport {
   final String? mcpConfigPath;
 }
 
+enum PhoneShellMode {
+  original('original', '原版（关闭）', '未开启', '不开放宿主机终端；AI 仅在 Droidspaces 容器内工作，无法访问宿主机底层数据'),
+  safe('safe', '进阶（安全白名单）', '终端 · 进阶', '只跑白名单内勾选的命令，默认限只读与 Download；禁止碰 /data/data、系统分区与相册写入'),
+  full('full', '高危（完全 Root）', '终端 · 高危', '允许通过宿主机 su 执行任意 Root 命令（可读写应用底层数据与系统设置），全量记录留痕');
+
+  const PhoneShellMode(this.wire, this.label, this.pillLabel, this.description);
+
+  final String wire;
+  final String label;
+  final String pillLabel;
+  final String description;
+
+  static PhoneShellMode parse(Object? raw) {
+    final clean = (raw as String? ?? '').trim().toLowerCase();
+    return PhoneShellMode.values.firstWhere(
+      (m) => m.wire == clean,
+      orElse: () => PhoneShellMode.original,
+    );
+  }
+}
+
+class ShellCommandGroup {
+  const ShellCommandGroup({
+    required this.id,
+    required this.title,
+    required this.desc,
+  });
+
+  final String id;
+  final String title;
+  final String desc;
+
+  factory ShellCommandGroup.fromMap(Map<Object?, Object?> raw) =>
+      ShellCommandGroup(
+        id: raw['id'] as String? ?? '',
+        title: raw['title'] as String? ?? '',
+        desc: raw['desc'] as String? ?? '',
+      );
+}
+
+class ShellCommandEntry {
+  const ShellCommandEntry({
+    required this.name,
+    required this.group,
+    required this.desc,
+  });
+
+  final String name;
+  final String group;
+  final String desc;
+
+  factory ShellCommandEntry.fromMap(Map<Object?, Object?> raw) =>
+      ShellCommandEntry(
+        name: raw['name'] as String? ?? '',
+        group: raw['group'] as String? ?? '',
+        desc: raw['desc'] as String? ?? '',
+      );
+}
+
+class ShellAuditEntry {
+  const ShellAuditEntry({
+    required this.atMs,
+    required this.mode,
+    required this.command,
+    required this.outcome,
+    this.exitCode,
+    this.note,
+  });
+
+  final int atMs;
+  final PhoneShellMode mode;
+  final String command;
+  final String outcome;
+  final int? exitCode;
+  final String? note;
+
+  factory ShellAuditEntry.fromMap(Map<Object?, Object?> raw) => ShellAuditEntry(
+    atMs: (raw['atMs'] as num?)?.toInt() ?? 0,
+    mode: PhoneShellMode.parse(raw['mode']),
+    command: raw['command'] as String? ?? '',
+    outcome: raw['outcome'] as String? ?? 'ok',
+    exitCode: (raw['exitCode'] as num?)?.toInt(),
+    note: raw['note'] as String?,
+  );
+}
+
+class PhoneShellState {
+  const PhoneShellState({
+    this.mode = PhoneShellMode.original,
+    this.allowed = const {},
+    this.sdcardAllowed = false,
+    this.sdcardPref = false,
+    this.groups = const [],
+    this.commands = const [],
+    this.safeLockedGroups = const {'packages', 'script'},
+    this.recent = const [],
+  });
+
+  final PhoneShellMode mode;
+  final Set<String> allowed;
+  final bool sdcardAllowed;
+  final bool sdcardPref;
+  final List<ShellCommandGroup> groups;
+  final List<ShellCommandEntry> commands;
+  final Set<String> safeLockedGroups;
+  final List<ShellAuditEntry> recent;
+
+  factory PhoneShellState.fromMap(Map<Object?, Object?> raw) {
+    final allowedRaw = raw['allowed'];
+    final groupsRaw = raw['groups'];
+    final cmdsRaw = raw['commands'];
+    final lockedRaw = raw['safeLockedGroups'];
+    final recentRaw = raw['recent'];
+    return PhoneShellState(
+      mode: PhoneShellMode.parse(raw['mode']),
+      allowed: allowedRaw is List
+          ? allowedRaw.whereType<String>().toSet()
+          : const {},
+      sdcardAllowed: raw['sdcardAllowed'] == true,
+      sdcardPref: raw['sdcardPref'] == true,
+      groups: groupsRaw is List
+          ? groupsRaw
+                .whereType<Map<Object?, Object?>>()
+                .map(ShellCommandGroup.fromMap)
+                .toList()
+          : const [],
+      commands: cmdsRaw is List
+          ? cmdsRaw
+                .whereType<Map<Object?, Object?>>()
+                .map(ShellCommandEntry.fromMap)
+                .toList()
+          : const [],
+      safeLockedGroups: lockedRaw is List
+          ? lockedRaw.whereType<String>().toSet()
+          : const {'packages', 'script'},
+      recent: recentRaw is List
+          ? recentRaw
+                .whereType<Map<Object?, Object?>>()
+                .map(ShellAuditEntry.fromMap)
+                .toList()
+          : const [],
+    );
+  }
+}
+
 class PhoneControlState {
   const PhoneControlState({
     this.enabled = false,
@@ -227,6 +372,7 @@ class PhoneControlState {
     this.lastSelfCheck,
     this.isChecking = false,
     this.isCreatingDisplay = false,
+    this.shell = const PhoneShellState(),
   });
 
   final bool enabled;
@@ -256,6 +402,7 @@ class PhoneControlState {
   final PhoneSelfCheckReport? lastSelfCheck;
   final bool isChecking;
   final bool isCreatingDisplay;
+  final PhoneShellState shell;
 
   bool get isMcpReady => enabled && mcpUrl != null && mcpToken != null;
 
@@ -330,6 +477,7 @@ class PhoneControlState {
     PhoneSelfCheckReport? Function()? lastSelfCheck,
     bool? isChecking,
     bool? isCreatingDisplay,
+    PhoneShellState? shell,
   }) => PhoneControlState(
     enabled: enabled ?? this.enabled,
     backendMode: backendMode ?? this.backendMode,
@@ -369,6 +517,7 @@ class PhoneControlState {
     lastSelfCheck: lastSelfCheck != null ? lastSelfCheck() : this.lastSelfCheck,
     isChecking: isChecking ?? this.isChecking,
     isCreatingDisplay: isCreatingDisplay ?? this.isCreatingDisplay,
+    shell: shell ?? this.shell,
   );
 }
 
@@ -458,6 +607,89 @@ class PhoneControlController extends Notifier<PhoneControlState> {
     } on MissingPluginException {
       state = state.copyWith(safetyMode: mode);
     }
+  }
+
+  Future<bool> setShellMode(PhoneShellMode mode) async {
+    try {
+      final raw = await _methods.invokeMethod<Map<Object?, Object?>>(
+        'setShellMode',
+        {'mode': mode.wire},
+      );
+      if (raw != null && ref.mounted) _applyStatusMap(raw);
+      return true;
+    } on MissingPluginException {
+      state = state.copyWith(
+        shell: PhoneShellState(
+          mode: mode,
+          allowed: state.shell.allowed,
+          sdcardAllowed: mode == PhoneShellMode.full || state.shell.sdcardPref,
+          sdcardPref: state.shell.sdcardPref,
+          groups: state.shell.groups,
+          commands: state.shell.commands,
+          safeLockedGroups: state.shell.safeLockedGroups,
+          recent: state.shell.recent,
+        ),
+      );
+      return true;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  Future<void> setShellAllowedCommands(List<String> commands) async {
+    try {
+      final raw = await _methods.invokeMethod<Map<Object?, Object?>>(
+        'setShellAllowedCommands',
+        {'commands': commands},
+      );
+      if (raw != null && ref.mounted) _applyStatusMap(raw);
+    } on MissingPluginException {
+      state = state.copyWith(
+        shell: PhoneShellState(
+          mode: state.shell.mode,
+          allowed: commands.toSet(),
+          sdcardAllowed: state.shell.sdcardAllowed,
+          sdcardPref: state.shell.sdcardPref,
+          groups: state.shell.groups,
+          commands: state.shell.commands,
+          safeLockedGroups: state.shell.safeLockedGroups,
+          recent: state.shell.recent,
+        ),
+      );
+    }
+  }
+
+  Future<void> setShellSdcardAllowed(bool allowed) async {
+    try {
+      final raw = await _methods.invokeMethod<Map<Object?, Object?>>(
+        'setShellSdcardAllowed',
+        {'allowed': allowed},
+      );
+      if (raw != null && ref.mounted) _applyStatusMap(raw);
+    } on MissingPluginException {
+      state = state.copyWith(
+        shell: PhoneShellState(
+          mode: state.shell.mode,
+          allowed: state.shell.allowed,
+          sdcardAllowed:
+              state.shell.mode == PhoneShellMode.full || allowed,
+          sdcardPref: allowed,
+          groups: state.shell.groups,
+          commands: state.shell.commands,
+          safeLockedGroups: state.shell.safeLockedGroups,
+          recent: state.shell.recent,
+        ),
+      );
+    }
+  }
+
+  Future<void> clearShellHistory() async {
+    try {
+      final raw = await _methods.invokeMethod<Map<Object?, Object?>>(
+        'clearShellHistory',
+      );
+      if (raw != null && ref.mounted) _applyStatusMap(raw);
+    } on MissingPluginException {}
   }
 
   Future<bool> requestShizukuPermission() async {
@@ -887,6 +1119,9 @@ class PhoneControlController extends Notifier<PhoneControlState> {
       mcpClientName: () => raw['mcpClientName'] as String?,
       mcpConfigPath: () => raw['mcpConfigPath'] as String?,
       pendingApprovals: pending,
+      shell: raw['shell'] is Map<Object?, Object?>
+          ? PhoneShellState.fromMap(raw['shell'] as Map<Object?, Object?>)
+          : state.shell,
     );
   }
 }

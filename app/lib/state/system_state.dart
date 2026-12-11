@@ -284,10 +284,37 @@ class SystemToolsController extends Notifier<SystemToolsState> {
     });
   }
 
-  Future<void> openLocalFile(String path, {String? mimeType}) async {
+  Future<void> openLocalFile(
+    String path, {
+    String? mimeType,
+    bool chooser = false,
+  }) async {
     await _channel.invokeMethod<bool>('openLocalFile', {
       'path': path,
       if (mimeType != null && mimeType.isNotEmpty) 'mimeType': mimeType,
+      if (chooser) 'chooser': true,
+    });
+  }
+
+  Future<void> shareLocalFile(
+    String path, {
+    String? title,
+    String? mimeType,
+  }) async {
+    await _channel.invokeMethod<bool>('shareLocalFile', {
+      'path': path,
+      if (title != null && title.isNotEmpty) 'title': title,
+      if (mimeType != null && mimeType.isNotEmpty) 'mimeType': mimeType,
+    });
+  }
+
+  Future<String?> saveFileToDownloads(
+    String path, {
+    String? filename,
+  }) async {
+    return _channel.invokeMethod<String>('saveFileToDownloads', {
+      'path': path,
+      if (filename != null && filename.isNotEmpty) 'filename': filename,
     });
   }
 

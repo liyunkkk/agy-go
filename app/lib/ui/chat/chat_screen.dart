@@ -24,6 +24,7 @@ import '../engine/engine_screen.dart';
 import '../pet/pet_perch.dart';
 import '../pet/pet_stage.dart';
 import '../phone/phone_control_screen.dart';
+import '../phone/shell_permissions_page.dart';
 import '../phone/virtual_display_preview_page.dart';
 import '../shell/sessions_drawer.dart';
 import '../theme/theme.dart';
@@ -913,6 +914,10 @@ class _ComposerStatusRow extends ConsumerWidget {
     final hasPhoneApproval = ref.watch(
       phoneControlProvider.select((p) => p.pendingApprovals.isNotEmpty),
     );
+    final shellMode = ref.watch(
+      phoneControlProvider.select((p) => p.shell.mode),
+    );
+    final showShellPill = shellMode != PhoneShellMode.original;
     final status = ref.watch(
       chatProvider.select(
         (c) => (
@@ -936,7 +941,9 @@ class _ComposerStatusRow extends ConsumerWidget {
         status.allowAll ||
         status.extraDirs > 0;
 
-    if (!showActivity && !showPerm) return const SizedBox.shrink();
+    if (!showActivity && !showPerm && !showShellPill) {
+      return const SizedBox.shrink();
+    }
 
     return Padding(
       padding: const EdgeInsets.fromLTRB(
@@ -954,7 +961,11 @@ class _ComposerStatusRow extends ConsumerWidget {
               children: [
                 if (showActivity)
                   const Expanded(child: ActivityStrip(inline: true)),
-                if (showActivity && showPerm) const SizedBox(width: 8),
+                if (showActivity && showShellPill) const SizedBox(width: 6),
+                if (showShellPill)
+                  ShellRootStatusPill(compact: showActivity && showPerm),
+                if ((showActivity || showShellPill) && showPerm)
+                  const SizedBox(width: 6),
                 if (showPerm) const PermissionStatusPill(inline: true),
               ],
             ),

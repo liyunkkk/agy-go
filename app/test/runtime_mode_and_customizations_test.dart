@@ -4,11 +4,16 @@ import 'dart:io';
 import 'package:agy_go/app.dart';
 import 'package:agy_go/state/agy_config_state.dart';
 import 'package:agy_go/state/commands_state.dart';
+import 'package:agy_go/state/phone_state.dart';
 import 'package:agy_go/state/runtime_state.dart';
+import 'package:agy_go/state/sessions_state.dart';
 import 'package:acp_client/acp_client.dart';
 import 'package:agy_go/state/settings_state.dart';
 import 'package:agy_go/state/workspaces_state.dart';
+import 'package:agy_go/ui/chat/delivered_files_card.dart';
 import 'package:agy_go/ui/chat/permission_card.dart';
+import 'package:agy_go/ui/phone/shell_permissions_page.dart';
+import 'package:agy_go/ui/theme/theme.dart';
 import 'package:agy_go/ui/engine/engine_screen.dart';
 import 'package:agy_go/ui/features/agy_customizations_pages.dart';
 import 'package:agy_go/ui/settings/settings_screen.dart';
@@ -133,6 +138,87 @@ void main() {
         '拒绝本次',
       );
       expect(localizeToolKindLabel(AcpToolKind.execute), '执行命令');
+    });
+
+    testWidgets('DeliveredFilesCard extracts phone_deliver_file and renders APK card', (
+      tester,
+    ) async {
+      final calls = [
+        AcpToolCall(
+          toolCallId: 'tc_deliver_1',
+          name: 'phone_deliver_file',
+          title: 'phone_deliver_file',
+          status: AcpToolStatus.completed,
+          content: [
+            AcpBlockToolContent(
+              AcpTextBlock(
+                jsonEncode({
+                  'delivered': true,
+                  'path': '/root/work/agy-go/agy-go-arm64.apk',
+                  'hostPath': '/data/user/0/io.github.kailian5922.agy_go/files/delivered/agy-go-arm64.apk',
+                  'filename': 'agy-go-arm64.apk',
+                  'description': 'AGY Go Droidspaces + Root 版',
+                  'sizeBytes': 15414067,
+                  'mimeType': 'application/vnd.android.package-archive',
+                }),
+              ),
+            ),
+          ],
+        ),
+      ];
+      final items = extractDeliveredFiles(calls);
+      expect(items, hasLength(1));
+      expect(items.first.isApk, isTrue);
+      expect(items.first.badgeLabel, 'APK');
+
+      await tester.pumpWidget(
+        ProviderScope(
+          child: MaterialApp(
+            theme: buildLightTheme(),
+            home: Scaffold(body: DeliveredFilesCard(files: items)),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      expect(find.text('交付了 1 个文件'), findsOneWidget);
+      expect(find.text('agy-go-arm64.apk'), findsOneWidget);
+      expect(find.text('APK'), findsOneWidget);
+    });
+
+    test('Chinese auto-title detects English titles and summarizes Chinese prompts', () {
+      expect(isLikelyEnglishAutoTitle('Greeting And Hello'), isTrue);
+      expect(isLikelyEnglishAutoTitle('查看本机对话'), isFalse);
+      expect(deriveChineseAutoTitle('hello world'), isNull);
+      expect(
+        deriveChineseAutoTitle(
+          'https://github.com/liyunkkk/agy-go\n帮我把工作目录改到下载文件夹并开启三档终端权限',
+        ),
+        '帮我把工作目录改到下载文件夹并开启三…',
+      );
+      expect(deriveChineseAutoTitle('你好'), '你好');
+    });
+
+    testWidgets('ShellPermissionsPage renders all three Shell Root tiers', (
+      tester,
+    ) async {
+      expect(PhoneShellMode.parse('safe'), PhoneShellMode.safe);
+      expect(PhoneShellMode.parse('full'), PhoneShellMode.full);
+      expect(PhoneShellMode.parse('unknown'), PhoneShellMode.original);
+
+      await tester.pumpWidget(
+        ProviderScope(
+          child: MaterialApp(
+            theme: buildLightTheme(),
+            home: const ShellPermissionsPage(),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      expect(find.text('原版（关闭）'), findsOneWidget);
+      expect(find.text('进阶（安全白名单）'), findsOneWidget);
+      expect(find.text('高危（完全 Root）'), findsOneWidget);
     });
 
     testWidgets(

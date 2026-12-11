@@ -17,6 +17,7 @@ import '../common/status_dot.dart';
 import '../pet/starling_pet.dart';
 import '../shell/page_frame.dart';
 import '../theme/theme.dart';
+import 'shell_permissions_page.dart';
 import 'virtual_display_preview_page.dart';
 
 /// Inline SafetyGate approval card matching DSH Go's ApprovalCard visual hierarchy.
@@ -143,6 +144,7 @@ String localizePhoneToolName(String raw) => switch (raw.trim()) {
   'phone_create_display' => '创建虚拟屏',
   'phone_release_display' => '销毁虚拟屏',
   'phone_shell' => '宿主机终端',
+  'phone_deliver_file' => '交付文件卡片',
   _ => raw,
 };
 
@@ -190,7 +192,7 @@ class PhoneControlScreen extends ConsumerWidget {
     final String overviewSubtitle;
     if (phone.mcpUrl != null) {
       final clientPart = phone.mcpClientConnected
-          ? 'agy 已接入 · 15 个工具'
+          ? 'agy 已接入 · 16 个工具'
           : (runtime.isRunning
                 ? '已写入 mcp_config.json · 等待新会话或重载引擎接入'
                 : '已写入 mcp_config.json');
@@ -362,6 +364,25 @@ class PhoneControlScreen extends ConsumerWidget {
                   showBriefNotice(context, res.message);
                 }
               },
+            ),
+            SettingsTile(
+              icon: Icons.terminal_rounded,
+              tint: 2,
+              title: '宿主机终端权限（Shell Root）',
+              subtitle: '原版关闭 / 进阶白名单 / 高危完全 Root 三档分级与审计记录',
+              value: Text(
+                phone.shell.mode.pillLabel,
+                style: phone.shell.mode == PhoneShellMode.full
+                    ? TextStyle(color: dsh.danger)
+                    : phone.shell.mode == PhoneShellMode.safe
+                    ? TextStyle(color: dsh.warning)
+                    : null,
+              ),
+              onTap: () => Navigator.of(context).push(
+                MaterialPageRoute<void>(
+                  builder: (_) => const ShellPermissionsPage(),
+                ),
+              ),
             ),
             SettingsTile(
               icon: AppIcons.power,

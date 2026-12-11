@@ -60,8 +60,9 @@ object GuestWorkspaceSetup {
             |
             |## 手机操控（MCP `phone`）
             |- 当前会话已挂载本机 `phone` MCP 服务（三后端：Root 特权引擎优先，Shizuku 次之，无障碍服务自动兜底），支持读屏、截图、点击/双击/长按/平滑滑动、中文输入/清空、按键与按应用名模糊启动；所有敏感动作受本机 SafetyGate 审批保护。
-            |- 宿主机特权命令能力：支持通过 `phone_shell` 在 Android 宿主机直接执行 Root Shell 命令（受 SafetyGate 审批保护）。
-|- 后台虚拟屏能力（Root 或 Shizuku 就绪即用）：需要不打扰用户当前前台操作时，可先调用 `phone_create_display` 创建独立虚拟屏，后续在 `phone_launch_app` / `phone_screenshot` / `phone_tap` / `phone_swipe` / `phone_input_text` 中传入 `displayId`（支持 `normalized: true` 使用 0..1000 归一化坐标），任务完成后调用 `phone_release_display` 释放。
+            |- 宿主机三档 Root 终端（`phone_shell`）：受「设置 › 手机操控 › 终端权限」三档控制（原版关闭 / 进阶白名单安全模式 / 高危完全 Root），高危模式下可直接执行宿主机 `su -c` 命令（含系统设置、应用数据与 `sqlite3` 等）并留痕审计。
+            |- 交付产物卡片：当你生成、编译或下载了需要交给用户的成品文件（如 APK 安装包、PDF、报告、图片、压缩包等）时，请调用 `phone_deliver_file`（传入 `path` 与简短中文 `description`），前端会自动在回复下方渲染「交付了 N 个文件」交互卡片，方便用户一键安装、预览、分享或保存到下载目录。
+            |- 后台虚拟屏能力（Root 或 Shizuku 就绪即用）：需要不打扰用户当前前台操作时，可先调用 `phone_create_display` 创建独立虚拟屏，后续在 `phone_launch_app` / `phone_screenshot` / `phone_tap` / `phone_swipe` / `phone_input_text` 中传入 `displayId`（支持 `normalized: true` 使用 0..1000 归一化坐标），任务完成后调用 `phone_release_display` 释放。
             """.trimMargin()
         } else {
             ""

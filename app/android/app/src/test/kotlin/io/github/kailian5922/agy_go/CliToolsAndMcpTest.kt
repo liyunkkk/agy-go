@@ -140,7 +140,7 @@ class CliToolsAndMcpTest {
             val listReply = sendRawHttp(port, chunkedReq)
             assertTrue(listReply.statusLine.contains("200"))
             val tools = JSONObject(listReply.body).getJSONObject("result").getJSONArray("tools")
-            assertEquals(15, tools.length())
+            assertEquals(16, tools.length())
             val names = (0 until tools.length()).map { tools.getJSONObject(it).getString("name") }
             assertEquals("phone_get_screen", names.first())
             assertTrue(names.contains("phone_double_tap"))
@@ -150,6 +150,7 @@ class CliToolsAndMcpTest {
             assertTrue(names.contains("phone_create_display"))
             assertTrue(names.contains("phone_release_display"))
             assertTrue(names.contains("phone_shell"))
+            assertTrue(names.contains("phone_deliver_file"))
         } finally {
             server.stop()
         }

@@ -11,6 +11,62 @@ import 'hosts_state.dart';
 import 'runtime_state.dart';
 import 'workspaces_state.dart';
 
+final _kCjkCharRe = RegExp(r'[\u4E00-\u9FFF\u3400-\u4DBF]');
+final _kLatinCharRe = RegExp(r'[A-Za-z]');
+final _kUrlInPromptRe = RegExp(r'https?://\S+');
+final _kLeadingListBulletRe = RegExp(r'^[\s\-*•>0-9.、)）]+');
+final _kTrailingPunctRe = RegExp(r'[\s，,。\.？\?！!：:；;、~～\-—]+$');
+
+bool containsCjk(String text) => _kCjkCharRe.hasMatch(text);
+
+/// True when a backend-generated session title is purely English/ASCII without
+/// any Chinese characters (e.g. `Greeting And Hello`).
+bool isLikelyEnglishAutoTitle(String? title) {
+  final clean = title?.trim() ?? '';
+  if (clean.isEmpty) return false;
+  return !containsCjk(clean) && _kLatinCharRe.hasMatch(clean);
+}
+
+/// Extracts a clean, concise Chinese title (up to ~18 chars) from a user prompt.
+/// Returns `null` when the prompt contains no Chinese characters.
+String? deriveChineseAutoTitle(String rawPrompt, {int maxChars = 18}) {
+  if (!containsCjk(rawPrompt)) return null;
+  var cleaned = rawPrompt
+      .replaceAll(_kUrlInPromptRe, ' ')
+      .replaceAll('```', ' ')
+      .replaceAll('`', '')
+      .trim();
+  // Prefer the first non-empty line that actually contains Chinese text.
+  String chosen = '';
+  for (final rawLine in cleaned.split(RegExp(r'[\r\n]+'))) {
+    final line = rawLine.replaceFirst(_kLeadingListBulletRe, '').trim();
+    if (line.isNotEmpty && containsCjk(line)) {
+      chosen = line;
+      break;
+    }
+  }
+  if (chosen.isEmpty) {
+    chosen = cleaned.replaceAll(RegExp(r'\s+'), ' ').trim();
+  }
+  chosen = chosen.replaceAll(RegExp(r'\s+'), ' ').trim();
+  if (chosen.isEmpty || !containsCjk(chosen)) return null;
+
+  // Prefer the first clause if it is already descriptive enough (>= 6 chars).
+  final firstClause = chosen.split(RegExp(r'[。？！?!；;\n]')).first.trim();
+  if (firstClause.length >= 6 && containsCjk(firstClause)) {
+    chosen = firstClause;
+  }
+  chosen = chosen.replaceFirst(_kTrailingPunctRe, '').trim();
+  if (chosen.isEmpty) return null;
+
+  final runes = chosen.runes.toList();
+  if (runes.length <= maxChars) return chosen;
+  final truncated = String.fromCharCodes(runes.take(maxChars))
+      .replaceFirst(_kTrailingPunctRe, '')
+      .trim();
+  return truncated.isEmpty ? chosen.substring(0, maxChars) : '$truncated…';
+}
+
 class SessionsState {
   const SessionsState({
     this.sessions = const [],
@@ -538,6 +594,29 @@ class SessionsController extends Notifier<SessionsState> {
       ..[sessionId] = clean;
     _setState(state.copyWith(customTitles: nextTitles));
     updateSessionTitle(sessionId, clean);
+    await _saveMeta();
+  }
+
+  /// Derives and persists a concise Chinese auto-title from the user's first
+  /// Chinese prompt when the session has no user custom title yet, preventing
+  /// Google's English backend summarizer (`Greeting And Hello`, etc.) from
+  /// taking over Chinese conversations.
+  Future<void> ensureChineseAutoTitle(
+    String sessionId,
+    String promptText,
+  ) async {
+    if (sessionId.isEmpty) return;
+    final derived = deriveChineseAutoTitle(promptText);
+    if (derived == null) return;
+    final key = _prefsKey;
+    await _metaReady;
+    if (!ref.mounted || _prefsKey != key) return;
+    final existingCustom = state.customTitles[sessionId]?.trim();
+    if (existingCustom != null && existingCustom.isNotEmpty) return;
+    final nextTitles = Map<String, String>.from(state.customTitles)
+      ..[sessionId] = derived;
+    _setState(state.copyWith(customTitles: nextTitles));
+    updateSessionTitle(sessionId, derived);
     await _saveMeta();
   }
 

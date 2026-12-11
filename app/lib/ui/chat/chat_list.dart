@@ -35,6 +35,7 @@ import '../theme/theme.dart';
 import '../workspace/workspaces_ui.dart';
 import 'chat_content_opener.dart';
 import 'chat_header.dart';
+import 'delivered_files_card.dart';
 import 'diff_and_output_page.dart';
 import 'empty_state.dart';
 import 'permission_controls.dart';
@@ -847,6 +848,7 @@ class _AssistantTurnViewState extends ConsumerState<_AssistantTurnView> {
     final processVisible = _processOpen ?? !foldedByDefault;
 
     final hasActiveTool = item.toolCalls.any((t) => t.status.isActive);
+    final deliveredFiles = extractDeliveredFiles(item.toolCalls);
     final thoughtEntries = processEntries
         .whereType<ThoughtTimelineEntry>()
         .toList();
@@ -1073,6 +1075,13 @@ class _AssistantTurnViewState extends ConsumerState<_AssistantTurnView> {
           )
         else if (item.text.isNotEmpty || item.metrics != null)
           _buildReplyActions(context, item, isSpeaking: isSpeaking),
+        if (deliveredFiles.isNotEmpty) ...[
+          const SizedBox(height: 8),
+          DeliveredFilesCard(
+            files: deliveredFiles,
+            onOpenTarget: handleOpenTarget,
+          ),
+        ],
       ],
     );
   }

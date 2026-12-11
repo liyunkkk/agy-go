@@ -7,6 +7,7 @@ import android.app.NotificationManager
 import android.app.PendingIntent
 import android.content.ClipData
 import android.content.ComponentName
+import android.content.ContentValues
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
@@ -29,6 +30,7 @@ import io.github.kailian5922.agy_go.R
 import io.github.kailian5922.agy_go.notify.LiveActivity
 import io.github.kailian5922.agy_go.notify.LiveContent
 import io.github.kailian5922.agy_go.runtime.AgyService
+import io.github.kailian5922.agy_go.runtime.PhoneStorage
 import java.io.BufferedInputStream
 import java.io.File
 import java.io.FileOutputStream
@@ -250,6 +252,7 @@ class SystemPlugin(
             "openLocalFile" -> {
                 val rawPath = call.argument<String>("path")?.trim() ?: ""
                 val explicitMime = call.argument<String>("mimeType")?.trim()?.takeIf { it.isNotEmpty() }
+                val chooser = call.argument<Boolean>("chooser") ?: false
                 if (rawPath.isEmpty()) {
                     result.error("INVALID_ARGS", "path required", null)
                     return
@@ -266,7 +269,7 @@ class SystemPlugin(
                         val fileLen = src.length()
                         if (fileLen > MAX_OPEN_FILE_BYTES) {
                             mainHandler.post {
-                                result.error("FILE_TOO_LARGE", "文件超过 100 MB，无法直接调用外部应用打开", null)
+                                result.error("FILE_TOO_LARGE", "文件超过 250 MB，无法直接调用外部应用打开", null)
                             }
                             return@thread
                         }
@@ -288,12 +291,23 @@ class SystemPlugin(
                             staged.delete()
                             throw t
                         }
+                        val mime = inferMimeType(src.name, explicitMime)
+                        if (!chooser && mime == "application/vnd.android.package-archive") {
+                            mainHandler.post {
+                                try {
+                                    installApkFile(staged)
+                                    result.success(true)
+                                } catch (e: Throwable) {
+                                    result.error("INSTALL_FAILED", e.message, null)
+                                }
+                            }
+                            return@thread
+                        }
                         val uri = FileProvider.getUriForFile(
                             context,
                             "${context.packageName}.fileprovider",
                             staged,
                         )
-                        val mime = inferMimeType(src.name, explicitMime)
                         val viewIntent = Intent(Intent.ACTION_VIEW).apply {
                             setDataAndType(uri, mime)
                             clipData = ClipData.newRawUri("", uri)
@@ -302,12 +316,19 @@ class SystemPlugin(
                         }
                         mainHandler.post {
                             try {
-                                val host = activityProvider()
-                                if (host != null) {
-                                    viewIntent.removeFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                                    host.startActivity(viewIntent)
+                                val targetIntent = if (chooser) {
+                                    Intent.createChooser(viewIntent, "选择打开方式").apply {
+                                        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                                    }
                                 } else {
-                                    context.startActivity(viewIntent)
+                                    viewIntent
+                                }
+                                val host = activityProvider()
+                                if (host != null && !chooser) {
+                                    targetIntent.removeFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                                    host.startActivity(targetIntent)
+                                } else {
+                                    context.startActivity(targetIntent)
                                 }
                                 result.success(true)
                             } catch (_: android.content.ActivityNotFoundException) {
@@ -318,10 +339,10 @@ class SystemPlugin(
                                         clipData = ClipData.newRawUri("", uri)
                                         addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
                                     }
-                                    val chooser = Intent.createChooser(fallback, "选择打开方式").apply {
+                                    val fallbackChooser = Intent.createChooser(fallback, "选择打开方式").apply {
                                         addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
                                     }
-                                    context.startActivity(chooser)
+                                    context.startActivity(fallbackChooser)
                                     result.success(true)
                                 } catch (e: Throwable) {
                                     result.error("NO_APP_FOUND", "没有找到可打开此文件的应用", e.message)
@@ -334,6 +355,139 @@ class SystemPlugin(
                         mainHandler.post {
                             result.error("OPEN_FAILED", e.message, null)
                         }
+                    }
+                }
+            }
+            "shareLocalFile" -> {
+                val rawPath = call.argument<String>("path")?.trim() ?: ""
+                val explicitMime = call.argument<String>("mimeType")?.trim()?.takeIf { it.isNotEmpty() }
+                val title = call.argument<String>("title")?.trim()?.ifEmpty { "分享文件" } ?: "分享文件"
+                if (rawPath.isEmpty()) {
+                    result.error("INVALID_ARGS", "path required", null)
+                    return
+                }
+                thread(name = "agy-share-file", isDaemon = true) {
+                    try {
+                        val src = File(rawPath)
+                        if (!src.exists() || !src.isFile || !src.canRead()) {
+                            mainHandler.post { result.error("FILE_NOT_FOUND", "文件不存在或无权限读取", null) }
+                            return@thread
+                        }
+                        if (src.length() > MAX_OPEN_FILE_BYTES) {
+                            mainHandler.post { result.error("FILE_TOO_LARGE", "文件超过 250 MB", null) }
+                            return@thread
+                        }
+                        val outDir = File(context.cacheDir, "shares").apply { mkdirs() }
+                        pruneCacheDir(outDir, maxFiles = 20, maxAgeMs = 24L * 3600 * 1000)
+                        val safeName = sanitizeSafeFileName(src.name, maxUtf8Bytes = 180, fallbackPrefix = "share")
+                        val staged = File(outDir, safeName)
+                        val canonDir = outDir.canonicalPath + File.separator
+                        if (!staged.canonicalPath.startsWith(canonDir)) {
+                            throw SecurityException("Invalid share filename")
+                        }
+                        src.inputStream().use { input ->
+                            FileOutputStream(staged).use { output ->
+                                input.copyTo(output, bufferSize = 32 * 1024)
+                            }
+                        }
+                        val uri = FileProvider.getUriForFile(
+                            context,
+                            "${context.packageName}.fileprovider",
+                            staged,
+                        )
+                        val mime = inferMimeType(src.name, explicitMime)
+                        val shareIntent = Intent(Intent.ACTION_SEND).apply {
+                            type = mime
+                            putExtra(Intent.EXTRA_STREAM, uri)
+                            clipData = ClipData.newRawUri("", uri)
+                            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                        }
+                        val chooserIntent = Intent.createChooser(shareIntent, title).apply {
+                            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                        }
+                        mainHandler.post {
+                            try {
+                                context.startActivity(chooserIntent)
+                                result.success(true)
+                            } catch (e: Throwable) {
+                                result.error("SHARE_FAILED", e.message, null)
+                            }
+                        }
+                    } catch (e: Throwable) {
+                        mainHandler.post { result.error("SHARE_FAILED", e.message, null) }
+                    }
+                }
+            }
+            "saveFileToDownloads" -> {
+                val rawPath = call.argument<String>("path")?.trim() ?: ""
+                val preferredName = call.argument<String>("filename")?.trim()?.takeIf { it.isNotEmpty() }
+                if (rawPath.isEmpty()) {
+                    result.error("INVALID_ARGS", "path required", null)
+                    return
+                }
+                thread(name = "agy-save-download", isDaemon = true) {
+                    try {
+                        val src = File(rawPath)
+                        if (!src.exists() || !src.isFile || !src.canRead()) {
+                            mainHandler.post { result.error("FILE_NOT_FOUND", "文件不存在或无权限读取", null) }
+                            return@thread
+                        }
+                        val safeName = sanitizeSafeFileName(
+                            preferredName ?: src.name,
+                            maxUtf8Bytes = 180,
+                            fallbackPrefix = "deliverable",
+                        )
+                        // First try direct write to /storage/emulated/0/Download/agy-worker/
+                        var savedPath: String? = null
+                        runCatching {
+                            val outDir = PhoneStorage.outputDir()
+                            if (outDir.exists() || outDir.mkdirs()) {
+                                val target = File(outDir, safeName)
+                                if (target.canonicalPath != src.canonicalPath) {
+                                    src.inputStream().use { input ->
+                                        FileOutputStream(target).use { output ->
+                                            input.copyTo(output, bufferSize = 32 * 1024)
+                                        }
+                                    }
+                                }
+                                if (target.exists() && target.length() == src.length()) {
+                                    savedPath = target.absolutePath
+                                }
+                            }
+                        }
+                        // Fallback to MediaStore.Downloads on Android 10+ when direct storage write is unavailable.
+                        if (savedPath == null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                            val mime = inferMimeType(safeName, null)
+                            val values = ContentValues().apply {
+                                put(MediaStore.Downloads.DISPLAY_NAME, safeName)
+                                put(MediaStore.Downloads.MIME_TYPE, mime)
+                                put(MediaStore.Downloads.RELATIVE_PATH, "Download/agy-worker")
+                                put(MediaStore.Downloads.IS_PENDING, 1)
+                            }
+                            val resolver = context.contentResolver
+                            val uri = resolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values)
+                                ?: throw IllegalStateException("无法创建下载目录文件")
+                            try {
+                                resolver.openOutputStream(uri)?.use { out ->
+                                    src.inputStream().use { input ->
+                                        input.copyTo(out, bufferSize = 32 * 1024)
+                                    }
+                                } ?: throw IllegalStateException("无法写入下载文件")
+                                values.clear()
+                                values.put(MediaStore.Downloads.IS_PENDING, 0)
+                                resolver.update(uri, values, null, null)
+                                savedPath = "/storage/emulated/0/Download/agy-worker/$safeName"
+                            } catch (t: Throwable) {
+                                runCatching { resolver.delete(uri, null, null) }
+                                throw t
+                            }
+                        }
+                        if (savedPath == null) {
+                            throw IllegalStateException("没有写入「下载」目录的权限，请先开启所有文件访问权限")
+                        }
+                        mainHandler.post { result.success(savedPath) }
+                    } catch (e: Throwable) {
+                        mainHandler.post { result.error("SAVE_FAILED", e.message, null) }
                     }
                 }
             }
@@ -915,7 +1069,7 @@ class SystemPlugin(
         private const val REQ_CAPTURE_PHOTO = 0x603
         private const val MAX_INLINE_BYTES = 6L * 1024 * 1024
         private const val MAX_STAGED_BYTES = 40L * 1024 * 1024
-        private const val MAX_OPEN_FILE_BYTES = 100L * 1024 * 1024
+        private const val MAX_OPEN_FILE_BYTES = 250L * 1024 * 1024
         private const val MAX_APK_BYTES = 250L * 1024 * 1024
         private const val MAX_UPDATE_REDIRECTS = 5
         private val SHA256_HEX_REGEX = Regex("^[0-9a-f]{64}$")
