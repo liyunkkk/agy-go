@@ -135,6 +135,7 @@ class AgyRemoteControlProcess(
         process = proc
         countedAlive.set(true)
         liveInstances.incrementAndGet()
+        runCatching { AppLifetimeWatchdog.arm(context, useDroidspaces, droidspacesConfig) }
         if (!File("/dev/null").exists()) {
             runCatching { proc.outputStream.close() }
         }

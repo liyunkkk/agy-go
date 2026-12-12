@@ -160,6 +160,7 @@ class AgyProcess(
             )
             val proc = pb.start()
             process = proc
+            runCatching { AppLifetimeWatchdog.arm(context, useDroidspaces, droidspacesConfig) }
             processStdin = BufferedWriter(OutputStreamWriter(proc.outputStream, Charsets.UTF_8))
 
             // Pump agy acp stdout (JSON-RPC frames) -> currently attached Flutter loopback client.
