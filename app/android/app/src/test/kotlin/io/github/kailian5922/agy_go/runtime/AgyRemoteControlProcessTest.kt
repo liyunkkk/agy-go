@@ -272,5 +272,48 @@ class AgyRemoteControlProcessTest {
             ),
         )
     }
-}
 
+    @Test
+    fun strayKillGuestArgs_targetsDaemonArgvNotTheWrapper() {
+        assertEquals(
+            listOf("pkill", "-9", "-f", "remote-control serve"),
+            AgyRemoteControlProcess.strayKillGuestArgs(),
+        )
+    }
+
+    @Test
+    fun buildNativeStrayKillCommand_sweepsProcWithoutPkillDependency() {
+        val cmd = AgyRemoteControlProcess.buildNativeStrayKillCommand()
+        assertEquals("/system/bin/sh", cmd[0])
+        assertEquals("-c", cmd[1])
+        val script = cmd[2]
+        assertTrue(script.contains("/proc/[0-9]*"))
+        assertTrue(script.contains("*remote-control*serve*"))
+        assertTrue(script.contains("kill -9"))
+        assertFalse(script.contains("pkill"))
+    }
+
+    @Test
+    fun strayKillGuestArgs_surviveDroidspacesShellQuoting() {
+        val cfg = DroidspacesRuntime.Config(
+            containerName = "ubuntu",
+            user = "dev",
+            binaryPath = "/data/local/Droidspaces/bin/droidspaces",
+            agyPath = "/usr/local/bin/agy",
+            workdir = "/home/dev/work",
+        )
+        val cmd = DroidspacesRuntime.buildRunCommand(
+            config = cfg,
+            guestArgs = AgyRemoteControlProcess.strayKillGuestArgs(),
+            forwardStdin = false,
+            suBinary = "/system/bin/su",
+        )
+        assertEquals("/system/bin/su", cmd[0])
+        assertEquals("-c", cmd[1])
+        assertTrue(cmd[2].contains("droidspaces"))
+        assertTrue(cmd[2].contains("--name='ubuntu'"))
+        assertTrue(cmd[2].contains("--user='dev'"))
+        assertTrue(cmd[2].contains("pkill"))
+        assertTrue(cmd[2].contains("remote-control serve"))
+    }
+}

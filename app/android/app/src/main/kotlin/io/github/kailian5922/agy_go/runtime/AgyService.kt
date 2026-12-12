@@ -167,7 +167,23 @@ class AgyService : Service() {
             releaseActiveTurnLocksLocked()
         }
         runCatching { stopForeground(STOP_FOREGROUND_REMOVE) }
+        // The service is the only owner of the managed `agy acp` / `agy remote-control serve`
+        // processes. Once it is destroyed nobody can stop them from the UI, so reap them here
+        // synchronously; Android can kill the app process right after this callback returns.
+        runCatching { RuntimeController.get(applicationContext).onServiceDestroyed() }
         super.onDestroy()
+    }
+
+    /**
+     * Swiping the app out of Recents does not destroy a started foreground service, it only
+     * delivers this callback (and `START_STICKY` can even restart the service). Without this hook
+     * the engine and the `agy remote-control serve` daemon keep running inside the container long
+     * after the user believes the app is closed, which is the standby-drain path.
+     */
+    override fun onTaskRemoved(rootIntent: Intent?) {
+        runCatching { RuntimeController.get(applicationContext).onAppTaskRemoved() }
+        stopSelf()
+        super.onTaskRemoved(rootIntent)
     }
 
     private fun ensureChannel() {
@@ -300,6 +316,16 @@ class AgyService : Service() {
          */
         fun setRemoteControlActive(context: Context, active: Boolean) {
             updateLockState(context, nextRemoteControlActive = active)
+        }
+
+        /**
+         * Clears the tunnel flag without touching the service lifecycle. Used from
+         * [onDestroy] where calling [setRemoteControlActive] would re-enter `stopSelf`.
+         */
+        fun clearRemoteControlState() {
+            synchronized(lockGuard) {
+                remoteControlActive = false
+            }
         }
 
         private fun updateLockState(

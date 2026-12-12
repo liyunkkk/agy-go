@@ -254,9 +254,9 @@ class AgyProcess(
 
     fun isAlive(): Boolean = process?.isAlive == true
 
-    fun stop() {
+    fun stop(graceMs: Long = 2_000L) {
         stopping = true
-        cleanupResources()
+        cleanupResources(graceMs)
     }
 
     private fun buildAcpArgs(logFilePath: String): List<String> {
@@ -563,7 +563,7 @@ class AgyProcess(
         }
     }
 
-    private fun cleanupResources() {
+    private fun cleanupResources(graceMs: Long = 2_000L) {
         synchronized(clientLock) {
             try {
                 activeClient?.close()
@@ -596,7 +596,7 @@ class AgyProcess(
             if (proc.isAlive) {
                 proc.destroy()
                 try {
-                    if (!proc.waitFor(2, java.util.concurrent.TimeUnit.SECONDS)) {
+                    if (!proc.waitFor(graceMs, java.util.concurrent.TimeUnit.MILLISECONDS)) {
                         proc.destroyForcibly()
                         runCatching { proc.waitFor(500, java.util.concurrent.TimeUnit.MILLISECONDS) }
                     }

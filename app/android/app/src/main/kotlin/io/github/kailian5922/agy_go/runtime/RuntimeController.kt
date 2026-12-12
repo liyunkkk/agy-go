@@ -759,6 +759,33 @@ class RuntimeController private constructor(private val context: Context) {
         }
     }
 
+    /**
+     * Recents swipe: Android keeps a started foreground service alive and only delivers
+     * `onTaskRemoved`, so the engine and the `agy remote-control serve` tunnel have to be stopped
+     * explicitly here, otherwise they keep running inside the container after the app is gone.
+     */
+    fun onAppTaskRemoved() {
+        appendLog("[runtime] app task removed, stopping managed processes", "system")
+        stop()
+    }
+
+    /**
+     * Foreground service destroyed by the system or by [stop]: the service was the only owner of
+     * the managed processes, so detach and reap them synchronously. Runs on the main thread and
+     * must not call `AgyService.stopService` again, which would re-enter `onDestroy`.
+     */
+    internal fun onServiceDestroyed() {
+        val (prevProc, prevRcProc) = synchronized(lock) {
+            val p = detachProcessLocked()
+            val rc = detachRemoteControlLocked()
+            p to rc
+        }
+        AgyService.clearRemoteControlState()
+        runCatching { prevRcProc?.stop(graceMs = 400L) }
+        runCatching { prevProc?.stop(graceMs = 600L) }
+        runCatching { emitStatus() }
+    }
+
     fun reset(keepHome: Boolean) {
         worker.execute {
             stopLoginProcess()

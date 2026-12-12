@@ -10,6 +10,7 @@ import java.io.InputStreamReader
 import java.io.RandomAccessFile
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicInteger
 import kotlin.concurrent.thread
 
 /**
@@ -61,6 +62,9 @@ class AgyRemoteControlProcess(
     @Volatile private var pendingPolicyWarning: String? = null
     @Volatile private var lastImmediateWarning: String? = null
     private val readyEmitted = AtomicBoolean(false)
+
+    /** Guards the shared [liveInstances] counter so only the last daemon reaps strays. */
+    private val countedAlive = AtomicBoolean(false)
 
     var executionMode: String = when {
         useDroidspaces -> DroidspacesRuntime.MODE_DROIDSPACES
@@ -129,6 +133,8 @@ class AgyRemoteControlProcess(
         )
         val proc = pb.start()
         process = proc
+        countedAlive.set(true)
+        liveInstances.incrementAndGet()
         if (!File("/dev/null").exists()) {
             runCatching { proc.outputStream.close() }
         }
@@ -178,9 +184,16 @@ class AgyRemoteControlProcess(
 
     fun isAlive(): Boolean = process?.isAlive == true
 
-    fun stop() {
+    /**
+     * Stops the supervised daemon.
+     *
+     * [graceMs] bounds the wait for the wrapper process to die. Keep it short when this is called
+     * from [android.app.Service.onDestroy], because Android can reap the app process right after
+     * that callback returns and a long wait would be cut off mid-cleanup.
+     */
+    fun stop(graceMs: Long = 1_500L) {
         stopping = true
-        cleanupProcessOnly()
+        cleanupProcessOnly(graceMs = graceMs)
     }
 
     private fun buildCommand(): List<String> {
@@ -467,14 +480,14 @@ class AgyRemoteControlProcess(
         }
     }
 
-    private fun cleanupProcessOnly() {
+    private fun cleanupProcessOnly(graceMs: Long = 1_500L) {
         val proc = process
         process = null
         if (proc != null) {
             if (proc.isAlive) {
                 proc.destroy()
                 try {
-                    if (!proc.waitFor(1500, TimeUnit.MILLISECONDS)) {
+                    if (!proc.waitFor(graceMs, TimeUnit.MILLISECONDS)) {
                         proc.destroyForcibly()
                         runCatching { proc.waitFor(500, TimeUnit.MILLISECONDS) }
                     }
@@ -485,6 +498,69 @@ class AgyRemoteControlProcess(
             }
             runCatching { proc.inputStream.close() }
             runCatching { proc.errorStream.close() }
+        }
+        killStrayServeProcesses()
+    }
+
+    /**
+     * Reaps `agy remote-control serve` processes that outlived their wrapper.
+     *
+     * Killing the [Process] handle only reaches the wrapper we spawned: `su -c "droidspaces … run"`
+     * in Droidspaces mode and the `proot` binary in PRoot mode both fork the real `agy` inside the
+     * container, so a destroyed wrapper leaves the daemon running (and still bound to the cloud
+     * relay) after the app is gone. This runs one kill pass inside the same execution environment
+     * the daemon was started in, and only when no other supervised instance is alive so a freshly
+     * started daemon is never shot in the back.
+     */
+    private fun killStrayServeProcesses(timeoutMs: Long = 2_000L) {
+        val wasCounted = countedAlive.compareAndSet(true, false)
+        val remaining = if (wasCounted) liveInstances.decrementAndGet() else liveInstances.get()
+        // A newer daemon is already supervised: never sweep while it is alive.
+        if (remaining > 0) return
+        for (cmd in strayKillCommands()) {
+            runCatching {
+                val killer = ProcessBuilder(cmd)
+                    .redirectErrorStream(true)
+                    .apply {
+                        val devNull = File("/dev/null")
+                        if (devNull.exists()) {
+                            redirectInput(ProcessBuilder.Redirect.from(devNull))
+                        }
+                    }
+                    .start()
+                if (!killer.waitFor(timeoutMs, TimeUnit.MILLISECONDS)) {
+                    killer.destroyForcibly()
+                    runCatching { killer.waitFor(300, TimeUnit.MILLISECONDS) }
+                }
+                runCatching { killer.inputStream.close() }
+                runCatching { killer.errorStream.close() }
+            }
+        }
+    }
+
+    internal fun strayKillCommands(): List<List<String>> = buildList {
+        runCatching {
+            when (executionMode) {
+                DroidspacesRuntime.MODE_DROIDSPACES -> add(
+                    DroidspacesRuntime.buildRunCommand(
+                        config = droidspacesConfig,
+                        guestArgs = strayKillGuestArgs(),
+                        forwardStdin = false,
+                    ),
+                )
+                "proot" -> add(
+                    AgyProcess.buildProotCommand(
+                        installer = installer,
+                        guestWorkDir = "/root",
+                        phoneStorageMounted = phoneStorageMounted,
+                        guestArgs = strayKillGuestArgs(),
+                    ),
+                )
+                else -> add(buildNativeStrayKillCommand())
+            }
+        }.onFailure {
+            // Fall back to the host-namespace sweep when the guest command cannot be assembled.
+            add(buildNativeStrayKillCommand())
         }
     }
 
@@ -504,6 +580,34 @@ class AgyRemoteControlProcess(
         private const val MAX_LOG_LINE_BYTES = 16384
         private const val UNCONFIRMED_GRACE_WARNING =
             "隧道进程已运行，但 9 秒内尚未收到云端注册确认。请展开下方「隧道日志」检查登录或网络状态，或点击「重启隧道」重试。"
+
+        /**
+         * argv pattern of the supervised daemon. `/proc/<pid>/cmdline` stores argv NUL-separated,
+         * and `pkill -f` flattens it back to spaces, so this single string matches the guest process
+         * without ever matching the `su` / `droidspaces` / `proot` wrapper we spawned.
+         */
+        internal const val REMOTE_CONTROL_PATTERN = "remote-control serve"
+
+        /** Live [AgyRemoteControlProcess] instances; only the last one reaps stray daemons. */
+        private val liveInstances = AtomicInteger(0)
+
+        internal fun strayKillGuestArgs(): List<String> =
+            listOf("pkill", "-9", "-f", REMOTE_CONTROL_PATTERN)
+
+        internal fun buildNativeStrayKillCommand(shellPath: String = "/system/bin/sh"): List<String> =
+            listOf(shellPath, "-c", NATIVE_STRAY_KILL_SCRIPT)
+
+        /**
+         * Toybox only ships `pkill` on some Android builds, so native mode sweeps `/proc` directly:
+         * flatten every cmdline and kill whatever still carries the daemon argv.
+         */
+        private const val NATIVE_STRAY_KILL_SCRIPT = "SELF=\$\$; " +
+            "for d in /proc/[0-9]*; do " +
+            "pid=\${d#/proc/}; " +
+            "[ \"\$pid\" = \"\$SELF\" ] && continue; " +
+            "c=\$(tr '\\0' ' ' < \"\$d/cmdline\" 2>/dev/null); " +
+            "case \"\$c\" in *remote-control*serve*) kill -9 \"\$pid\" 2>/dev/null ;; esac; " +
+            "done; true"
 
         private val ANSI_ESCAPE_REGEX = Regex("\\u001B\\[[;\\d]*[ -/]*[@-~]")
         private val DIRECT_RC_URL_REGEX = Regex("https://antigravity\\.google\\.com/r/[^\\s\"'<>`]+")
