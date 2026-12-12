@@ -19,6 +19,8 @@ class AppLifetimeWatchdogTest {
         assertTrue(script.startsWith("#!/system/bin/sh"))
         assertTrue(script.contains("APP_PID=4321"))
         assertTrue(script.contains("[ -d /proc/"))
+        assertTrue(script.contains("/stat"))
+        assertTrue(script.contains("!= \"Z\""))
         assertTrue(script.contains("pidof"))
         assertTrue(script.contains("*remote-control*serve*"))
         assertTrue(script.contains("\"agy acp\""))

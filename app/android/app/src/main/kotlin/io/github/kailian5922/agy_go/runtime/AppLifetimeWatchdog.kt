@@ -84,7 +84,10 @@ object AppLifetimeWatchdog {
         sb.appendLine("# AGY Go lifetime watchdog: reaps agy processes once the app process is gone.")
         sb.appendLine("APP_PID=$appPid")
         sb.appendLine("PKG=$packageName")
-        sb.appendLine("while [ -d /proc/$dollar" + "APP_PID ]; do sleep 3; done")
+        val stateProbe = dollar + "(awk '{print " + dollar + "3}' /proc/" + dollar + "APP_PID/stat 2>/dev/null)"
+        sb.appendLine(
+            "while [ -d /proc/" + dollar + "APP_PID ] && [ \"" + stateProbe + "\" != \"Z\" ]; do sleep 3; done",
+        )
         sb.appendLine("# A fresh app instance already owns the runtime: leave its daemons alone.")
         sb.appendLine("if pidof \"$dollar" + "PKG\" >/dev/null 2>&1; then exit 0; fi")
         sb.appendLine("SELF=$dollar" + dollar)
