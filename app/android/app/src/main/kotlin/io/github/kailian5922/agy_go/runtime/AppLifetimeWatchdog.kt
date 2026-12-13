@@ -58,9 +58,17 @@ object AppLifetimeWatchdog {
             script.setReadable(true, false)
             script.setExecutable(true, false)
             val su = DroidspacesRuntime.findSuBinary()
-            ProcessBuilder(su, "-c", "setsid sh ${shellQuote(script.absolutePath)} >/dev/null 2>&1 &")
+            val launcher = ProcessBuilder(
+                su,
+                "-c",
+                "setsid sh ${shellQuote(script.absolutePath)} >/dev/null 2>&1 &",
+            )
                 .redirectErrorStream(true)
                 .start()
+            runCatching { launcher.outputStream.close() }
+            runCatching { launcher.waitFor(1_500L, java.util.concurrent.TimeUnit.MILLISECONDS) }
+            runCatching { launcher.inputStream.close() }
+            runCatching { launcher.errorStream.close() }
             true
         }.getOrDefault(false)
         if (started) {
@@ -84,10 +92,11 @@ object AppLifetimeWatchdog {
         sb.appendLine("# AGY Go lifetime watchdog: reaps agy processes once the app process is gone.")
         sb.appendLine("APP_PID=$appPid")
         sb.appendLine("PKG=$packageName")
-        val stateProbe = dollar + "(awk '{print " + dollar + "3}' /proc/" + dollar + "APP_PID/stat 2>/dev/null)"
-        sb.appendLine(
-            "while [ -d /proc/" + dollar + "APP_PID ] && [ \"" + stateProbe + "\" != \"Z\" ]; do sleep 3; done",
-        )
+        sb.appendLine("while [ -d /proc/${dollar}APP_PID ]; do")
+        sb.appendLine("  if ! read -r _s < /proc/${dollar}APP_PID/stat 2>/dev/null; then break; fi")
+        sb.appendLine("  case \"${dollar}{_s##*) }\" in Z*) break ;; esac")
+        sb.appendLine("  sleep 5")
+        sb.appendLine("done")
         sb.appendLine("# A fresh app instance already owns the runtime: leave its daemons alone.")
         sb.appendLine("if pidof \"$dollar" + "PKG\" >/dev/null 2>&1; then exit 0; fi")
         sb.appendLine("SELF=$dollar" + dollar)
@@ -106,7 +115,7 @@ object AppLifetimeWatchdog {
             val userArg = if (containerUser.isNotEmpty()) " --user=${shellQuote(containerUser)}" else ""
             sb.appendLine(
                 "  \"$dollar" + "DS\" --name=${shellQuote(containerName)}$userArg run -- sh -c " +
-                    shellQuote("pkill -9 -f 'remote-control serve'; pkill -9 -f 'agy acp'"),
+                    shellQuote("pkill -9 -f '[r]emote-control serve'; pkill -9 -f '[a]gy acp'"),
             )
             sb.appendLine("fi")
         }

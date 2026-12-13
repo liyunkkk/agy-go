@@ -20,7 +20,8 @@ class AppLifetimeWatchdogTest {
         assertTrue(script.contains("APP_PID=4321"))
         assertTrue(script.contains("[ -d /proc/"))
         assertTrue(script.contains("/stat"))
-        assertTrue(script.contains("!= \"Z\""))
+        assertTrue(script.contains("Z*) break"))
+        assertFalse(script.contains("awk"))
         assertTrue(script.contains("pidof"))
         assertTrue(script.contains("*remote-control*serve*"))
         assertTrue(script.contains("\"agy acp\""))
@@ -43,6 +44,8 @@ class AppLifetimeWatchdogTest {
         assertTrue(script.contains("--user='dev'"))
         assertTrue(script.contains("run -- sh -c"))
         assertTrue(script.contains("pkill -9 -f"))
+        assertTrue(script.contains("[r]emote-control serve"))
+        assertTrue(script.contains("[a]gy acp"))
     }
 
     @Test

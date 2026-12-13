@@ -583,11 +583,10 @@ class AgyRemoteControlProcess(
             "隧道进程已运行，但 9 秒内尚未收到云端注册确认。请展开下方「隧道日志」检查登录或网络状态，或点击「重启隧道」重试。"
 
         /**
-         * argv pattern of the supervised daemon. `/proc/<pid>/cmdline` stores argv NUL-separated,
-         * and `pkill -f` flattens it back to spaces, so this single string matches the guest process
-         * without ever matching the `su` / `droidspaces` / `proot` wrapper we spawned.
+         * argv regex pattern of the supervised daemon. Using `[r]` prevents `pkill -f` from
+         * matching any wrapper shell command line that contains the literal pattern string.
          */
-        internal const val REMOTE_CONTROL_PATTERN = "remote-control serve"
+        internal const val REMOTE_CONTROL_PATTERN = "[r]emote-control serve"
 
         /** Live [AgyRemoteControlProcess] instances; only the last one reaps stray daemons. */
         private val liveInstances = AtomicInteger(0)

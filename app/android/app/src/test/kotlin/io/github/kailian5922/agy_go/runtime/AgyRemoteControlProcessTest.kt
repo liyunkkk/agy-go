@@ -276,7 +276,7 @@ class AgyRemoteControlProcessTest {
     @Test
     fun strayKillGuestArgs_targetsDaemonArgvNotTheWrapper() {
         assertEquals(
-            listOf("pkill", "-9", "-f", "remote-control serve"),
+            listOf("pkill", "-9", "-f", "[r]emote-control serve"),
             AgyRemoteControlProcess.strayKillGuestArgs(),
         )
     }
@@ -314,6 +314,6 @@ class AgyRemoteControlProcessTest {
         assertTrue(cmd[2].contains("--name='ubuntu'"))
         assertTrue(cmd[2].contains("--user='dev'"))
         assertTrue(cmd[2].contains("pkill"))
-        assertTrue(cmd[2].contains("remote-control serve"))
+        assertTrue(cmd[2].contains("[r]emote-control serve"))
     }
 }
