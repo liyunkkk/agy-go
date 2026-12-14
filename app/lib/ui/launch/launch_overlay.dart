@@ -180,7 +180,7 @@ class _LaunchOverlayState extends ConsumerState<LaunchOverlay>
     final colors = DshColors.of(context);
     final surfaces = DshSurfaces.of(context);
     final dark = theme.brightness == Brightness.dark;
-    final accent = surfaces.accent;
+    final accent = surfaces.accent.seedFor(theme.brightness);
 
     return AnimatedBuilder(
       animation: Listenable.merge([_intro, _orbit, _exit]),
