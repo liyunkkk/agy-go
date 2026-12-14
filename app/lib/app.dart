@@ -18,6 +18,18 @@ import 'ui/common/side_insets.dart';
 import 'ui/shell/home_shell.dart';
 import 'ui/theme/theme.dart';
 
+final _backgroundKeepAliveNeededProvider = Provider<bool>((ref) {
+  final chatBusy = ref.watch(
+    chatProvider.select((c) => c.hasAnyRunningSession),
+  );
+  final virtualDisplayActive = ref.watch(
+    phoneControlProvider.select(
+      (p) => p.enabled && p.virtualDisplays.isNotEmpty,
+    ),
+  );
+  return chatBusy || virtualDisplayActive;
+});
+
 class AgyGoApp extends ConsumerStatefulWidget {
   const AgyGoApp({super.key, this.home});
 
@@ -42,6 +54,7 @@ class _AgyGoAppState extends ConsumerState<AgyGoApp>
   bool? _hideStatusBar;
   bool? _keepScreenOn;
   bool? _bgKeepAlive;
+  ProviderSubscription<bool>? _keepAliveSub;
   late ThemeData _light;
   late ThemeData _dark;
   bool _settled = false;
@@ -51,10 +64,20 @@ class _AgyGoAppState extends ConsumerState<AgyGoApp>
   void initState() {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
+    // Sync keep-alive synchronously on provider changes so finishing a turn while the
+    // screen is off (no Flutter Vsync frames) still releases CPU & kernel wake locks
+    // immediately instead of waiting until screen-on.
+    _keepAliveSub = ref.listenManual<bool>(
+      _backgroundKeepAliveNeededProvider,
+      (prev, next) => _syncBackgroundKeepAlive(next),
+      fireImmediately: true,
+    );
   }
 
   @override
   void dispose() {
+    _keepAliveSub?.close();
+    _keepAliveSub = null;
     if (_keepScreenOn == true) {
       unawaited(
         _systemChannel
@@ -196,11 +219,6 @@ class _AgyGoAppState extends ConsumerState<AgyGoApp>
     final chatBusy = ref.watch(
       chatProvider.select((c) => c.hasAnyRunningSession),
     );
-    final virtualDisplayActive = ref.watch(
-      phoneControlProvider.select(
-        (p) => p.enabled && p.virtualDisplays.isNotEmpty,
-      ),
-    );
     final reduced = WidgetsBinding
         .instance
         .platformDispatcher
@@ -212,7 +230,6 @@ class _AgyGoAppState extends ConsumerState<AgyGoApp>
     _syncKeepScreenOn(
       settings.keepScreenOnWhileRunning && foreground && chatBusy,
     );
-    _syncBackgroundKeepAlive(chatBusy || virtualDisplayActive);
     _ensureThemes(
       accent: AppAccent.fromId(settings.accent),
       glassStyle: settings.glassStyle,

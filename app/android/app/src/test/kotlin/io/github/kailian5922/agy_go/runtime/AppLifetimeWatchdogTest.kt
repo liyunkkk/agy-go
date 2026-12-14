@@ -23,6 +23,8 @@ class AppLifetimeWatchdogTest {
         assertTrue(script.contains("Z*) break"))
         assertFalse(script.contains("awk"))
         assertTrue(script.contains("pidof"))
+        assertTrue(script.contains(KernelWakeLock.WAKE_UNLOCK_PATH))
+        assertTrue(script.contains(KernelWakeLock.LOCK_NAME))
         assertTrue(script.contains("*remote-control*serve*"))
         assertTrue(script.contains("\"agy acp\""))
         assertTrue(script.contains("kill -9"))

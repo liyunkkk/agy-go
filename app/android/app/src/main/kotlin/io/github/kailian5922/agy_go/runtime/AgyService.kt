@@ -164,8 +164,9 @@ class AgyService : Service() {
             isInForeground = false
             startPending = false
             lastNotificationText = null
-            releaseActiveTurnLocksLocked()
+            releaseActiveTurnLocksLocked(releaseKernelAsync = false)
         }
+        KernelWakeLock.releaseSync()
         runCatching { stopForeground(STOP_FOREGROUND_REMOVE) }
         // The service is the only owner of the managed `agy acp` / `agy remote-control serve`
         // processes. Once it is destroyed nobody can stop them from the UI, so reap them here
@@ -181,6 +182,14 @@ class AgyService : Service() {
      * after the user believes the app is closed, which is the standby-drain path.
      */
     override fun onTaskRemoved(rootIntent: Intent?) {
+        synchronized(lockGuard) {
+            runtimeRunning = false
+            turnActive = false
+            phoneControlActive = false
+            remoteControlActive = false
+            releaseActiveTurnLocksLocked(releaseKernelAsync = false)
+        }
+        KernelWakeLock.releaseSync()
         runCatching { RuntimeController.get(applicationContext).onAppTaskRemoved() }
         stopSelf()
         super.onTaskRemoved(rootIntent)
@@ -266,9 +275,14 @@ class AgyService : Service() {
         private var wifiLock: WifiManager.WifiLock? = null
 
         fun startForegroundService(context: Context, text: String) {
+            val idleOnStart: Boolean
             synchronized(lockGuard) {
                 runtimeRunning = true
                 runtimeNotificationText = text
+                idleOnStart = !(turnActive || phoneControlActive || remoteControlActive)
+            }
+            if (idleOnStart) {
+                KernelWakeLock.clearStaleLockAsync()
             }
             launchOrUpdateService(context, text)
         }
@@ -431,14 +445,18 @@ class AgyService : Service() {
                     }
                 }
             }
+            KernelWakeLock.setHeld(true)
         }
 
-        private fun releaseActiveTurnLocksLocked() {
+        private fun releaseActiveTurnLocksLocked(releaseKernelAsync: Boolean = true) {
             runCatching {
                 wakeLock?.let { if (it.isHeld) it.release() }
             }
             runCatching {
                 wifiLock?.let { if (it.isHeld) it.release() }
+            }
+            if (releaseKernelAsync) {
+                KernelWakeLock.setHeld(false)
             }
         }
 

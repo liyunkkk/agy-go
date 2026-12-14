@@ -99,6 +99,8 @@ object AppLifetimeWatchdog {
         sb.appendLine("done")
         sb.appendLine("# A fresh app instance already owns the runtime: leave its daemons alone.")
         sb.appendLine("if pidof \"$dollar" + "PKG\" >/dev/null 2>&1; then exit 0; fi")
+        sb.appendLine("# Release any kernel wake lock left behind by a hard-killed active turn.")
+        sb.appendLine(KernelWakeLock.buildReleaseShellCommand())
         sb.appendLine("SELF=$dollar" + dollar)
         sb.appendLine("for d in /proc/[0-9]*; do")
         sb.appendLine("  pid=$dollar" + "{d#/proc/}")
