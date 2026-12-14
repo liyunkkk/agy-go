@@ -232,6 +232,7 @@ class AppSettings {
     this.liquidDispersion = false,
     this.liquidIntensity = 0.7,
     this.fluidMotion = true,
+    this.launchAnimationEnabled = true,
     this.hideStatusBar = true,
     this.chatTextScale = 1.0,
     this.foldCompletedTurns = false,
@@ -272,6 +273,7 @@ class AppSettings {
   final bool liquidDispersion;
   final double liquidIntensity;
   final bool fluidMotion;
+  final bool launchAnimationEnabled;
   final bool hideStatusBar;
   final double chatTextScale;
   final bool foldCompletedTurns;
@@ -328,6 +330,7 @@ class AppSettings {
     bool? liquidDispersion,
     double? liquidIntensity,
     bool? fluidMotion,
+    bool? launchAnimationEnabled,
     bool? hideStatusBar,
     double? chatTextScale,
     bool? foldCompletedTurns,
@@ -374,6 +377,8 @@ class AppSettings {
     liquidDispersion: liquidDispersion ?? this.liquidDispersion,
     liquidIntensity: liquidIntensity ?? this.liquidIntensity,
     fluidMotion: fluidMotion ?? this.fluidMotion,
+    launchAnimationEnabled:
+        launchAnimationEnabled ?? this.launchAnimationEnabled,
     hideStatusBar: hideStatusBar ?? this.hideStatusBar,
     chatTextScale: chatTextScale ?? this.chatTextScale,
     foldCompletedTurns: foldCompletedTurns ?? this.foldCompletedTurns,
@@ -426,6 +431,7 @@ class SettingsController extends Notifier<AppSettings> {
   static const _kLiquidDispersion = 'agy.liquidDispersion';
   static const _kLiquidIntensity = 'agy.liquidIntensity';
   static const _kFluidMotion = 'agy.fluidMotion';
+  static const _kLaunchAnimation = 'agy.launchAnimation';
   static const _kHideStatusBar = 'agy.hideStatusBar';
   static const _kChatTextScale = 'agy.chatTextScale';
   static const _kFoldTurns = 'agy.foldCompletedTurns';
@@ -509,6 +515,7 @@ class SettingsController extends Notifier<AppSettings> {
           1.6,
         ),
         fluidMotion: prefs.getBool(_kFluidMotion) ?? true,
+        launchAnimationEnabled: prefs.getBool(_kLaunchAnimation) ?? true,
         hideStatusBar: prefs.getBool(_kHideStatusBar) ?? true,
         chatTextScale: (prefs.getDouble(_kChatTextScale) ?? 1.0).clamp(0.85, 1.3),
         foldCompletedTurns: prefs.getBool(_kFoldTurns) ?? false,
@@ -631,6 +638,12 @@ class SettingsController extends Notifier<AppSettings> {
     state = state.copyWith(fluidMotion: enabled);
     final prefs = await SharedPreferences.getInstance();
     await prefs.setBool(_kFluidMotion, enabled);
+  }
+
+  Future<void> setLaunchAnimationEnabled(bool enabled) async {
+    state = state.copyWith(launchAnimationEnabled: enabled);
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setBool(_kLaunchAnimation, enabled);
   }
 
   Future<void> setHideStatusBar(bool enabled) async {

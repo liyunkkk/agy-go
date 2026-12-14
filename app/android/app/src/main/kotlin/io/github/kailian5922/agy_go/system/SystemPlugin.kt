@@ -30,6 +30,7 @@ import io.github.kailian5922.agy_go.R
 import io.github.kailian5922.agy_go.notify.LiveActivity
 import io.github.kailian5922.agy_go.notify.LiveContent
 import io.github.kailian5922.agy_go.runtime.AgyService
+import io.github.kailian5922.agy_go.runtime.LaunchStart
 import io.github.kailian5922.agy_go.runtime.PhoneStorage
 import java.io.BufferedInputStream
 import java.io.File
@@ -40,6 +41,7 @@ import java.net.URL
 import java.security.MessageDigest
 import java.util.Locale
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicInteger
 import kotlin.concurrent.thread
 
 /**
@@ -65,7 +67,9 @@ class SystemPlugin(
     private val apkDownloadInFlight = AtomicBoolean(false)
     private var pendingPickerResult: MethodChannel.Result? = null
     private var pendingPickerKind: Int = 0
+    private var pendingPickerMaxCount: Int = 1
     private var pendingCameraFile: File? = null
+    private val copySeq = AtomicInteger(0)
 
     init {
         channel.setMethodCallHandler(this)
@@ -89,7 +93,15 @@ class SystemPlugin(
                 AgyService.setTurnActive(context, active)
                 result.success(true)
             }
-            "pickImage" -> launchDocumentPicker("image/*", REQ_PICK_IMAGE, result)
+            "getLaunchState" -> {
+                result.success(LaunchStart.consumeLaunchState(context))
+            }
+            "pickImage" -> launchImagePicker(maxCount = 1, requestCode = REQ_PICK_IMAGE, result = result)
+            "pickImages" -> {
+                val maxCount = (call.argument<Number>("maxCount")?.toInt() ?: DEFAULT_MAX_PICK_IMAGES)
+                    .coerceIn(1, MAX_PICK_IMAGES_CAP)
+                launchImagePicker(maxCount = maxCount, requestCode = REQ_PICK_IMAGES, result = result)
+            }
             "pickFile" -> launchDocumentPicker("*/*", REQ_PICK_FILE, result)
             "capturePhoto" -> launchCameraCapture(result)
             "notifyTurnEvent" -> {
@@ -528,6 +540,45 @@ class SystemPlugin(
     }
 
     @Suppress("DEPRECATION")
+    private fun launchImagePicker(maxCount: Int, requestCode: Int, result: MethodChannel.Result) {
+        val activity = activityProvider()
+        if (activity == null) {
+            result.error("NO_ACTIVITY", "No foreground activity", null)
+            return
+        }
+        pendingPickerResult?.success(null)
+        pendingPickerResult = result
+        pendingPickerKind = requestCode
+        pendingPickerMaxCount = maxCount.coerceAtLeast(1)
+        pendingCameraFile = null
+        val fallback = buildDocumentImageIntent(allowMultiple = maxCount > 1)
+        val primary = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            val sysLimit = runCatching { MediaStore.getPickImagesMaxLimit() }
+                .getOrDefault(MAX_PICK_IMAGES_CAP)
+                .coerceAtLeast(1)
+            buildPhotoPickerIntent(maxCount = maxCount, systemMaxLimit = sysLimit)
+        } else {
+            fallback
+        }
+        try {
+            try {
+                activity.startActivityForResult(primary, requestCode)
+            } catch (_: android.content.ActivityNotFoundException) {
+                if (primary !== fallback) {
+                    activity.startActivityForResult(fallback, requestCode)
+                } else {
+                    throw android.content.ActivityNotFoundException("No image picker found")
+                }
+            }
+        } catch (e: Throwable) {
+            pendingPickerResult = null
+            pendingPickerKind = 0
+            pendingPickerMaxCount = 1
+            result.error("PICKER_UNAVAILABLE", e.message, null)
+        }
+    }
+
+    @Suppress("DEPRECATION")
     private fun launchDocumentPicker(mime: String, requestCode: Int, result: MethodChannel.Result) {
         val activity = activityProvider()
         if (activity == null) {
@@ -537,6 +588,7 @@ class SystemPlugin(
         pendingPickerResult?.success(null)
         pendingPickerResult = result
         pendingPickerKind = requestCode
+        pendingPickerMaxCount = 1
         pendingCameraFile = null
         val intent = Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
             addCategory(Intent.CATEGORY_OPENABLE)
@@ -548,6 +600,7 @@ class SystemPlugin(
         } catch (e: Throwable) {
             pendingPickerResult = null
             pendingPickerKind = 0
+            pendingPickerMaxCount = 1
             result.error("PICKER_UNAVAILABLE", e.message, null)
         }
     }
@@ -587,6 +640,7 @@ class SystemPlugin(
 
     fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?): Boolean {
         if (requestCode != REQ_PICK_IMAGE &&
+            requestCode != REQ_PICK_IMAGES &&
             requestCode != REQ_PICK_FILE &&
             requestCode != REQ_CAPTURE_PHOTO
         ) {
@@ -594,14 +648,16 @@ class SystemPlugin(
         }
         val callback = pendingPickerResult
         val camFile = pendingCameraFile
+        val maxCount = pendingPickerMaxCount
         pendingPickerResult = null
         pendingPickerKind = 0
+        pendingPickerMaxCount = 1
         pendingCameraFile = null
         if (callback == null) return true
 
         if (resultCode != Activity.RESULT_OK) {
             camFile?.delete()
-            callback.success(null)
+            callback.success(if (requestCode == REQ_PICK_IMAGES) emptyList<Map<String, Any?>>() else null)
             return true
         }
 
@@ -626,7 +682,22 @@ class SystemPlugin(
             return true
         }
 
-        val uri = data?.data
+        if (requestCode == REQ_PICK_IMAGES) {
+            val uris = extractPickedUris(data, maxCount)
+            if (uris.isEmpty()) {
+                callback.success(emptyList<Map<String, Any?>>())
+                return true
+            }
+            thread(name = "agy-doc-copy", isDaemon = true) {
+                val items = uris.mapNotNull { uri ->
+                    runCatching { copyPickedUri(uri, includeBytes = true) }.getOrNull()
+                }
+                mainHandler.post { callback.success(items) }
+            }
+            return true
+        }
+
+        val uri = extractPickedUris(data, maxCount = 1).firstOrNull()
         if (uri == null) {
             callback.success(null)
             return true
@@ -653,8 +724,9 @@ class SystemPlugin(
         }
         val safeName = sanitizeSafeFileName(displayName, maxUtf8Bytes = 160, fallbackPrefix = "attachment")
         val outDir = File(context.cacheDir, "attachments").apply { mkdirs() }
-        pruneCacheDir(outDir, maxFiles = 30, maxAgeMs = 48L * 3600 * 1000)
-        val outFile = File(outDir, "${System.currentTimeMillis()}_$safeName")
+        pruneCacheDir(outDir, maxFiles = 40, maxAgeMs = 48L * 3600 * 1000)
+        val seq = copySeq.incrementAndGet()
+        val outFile = File(outDir, "${System.currentTimeMillis()}_${seq}_$safeName")
         val copied = try {
             resolver.openInputStream(uri)?.use { input ->
                 FileOutputStream(outFile).use { out ->
@@ -1067,6 +1139,9 @@ class SystemPlugin(
         private const val REQ_PICK_IMAGE = 0x601
         private const val REQ_PICK_FILE = 0x602
         private const val REQ_CAPTURE_PHOTO = 0x603
+        private const val REQ_PICK_IMAGES = 0x604
+        private const val DEFAULT_MAX_PICK_IMAGES = 9
+        private const val MAX_PICK_IMAGES_CAP = 20
         private const val MAX_INLINE_BYTES = 6L * 1024 * 1024
         private const val MAX_STAGED_BYTES = 40L * 1024 * 1024
         private const val MAX_OPEN_FILE_BYTES = 250L * 1024 * 1024
@@ -1075,5 +1150,46 @@ class SystemPlugin(
         private val SHA256_HEX_REGEX = Regex("^[0-9a-f]{64}$")
         private const val CHANNEL_URGENT = "agy_turn_alerts_urgent"
         private const val CHANNEL_DONE = "agy_turn_alerts_done"
+
+        /**
+         * Builds the Android 13+ system Photo Picker intent (shows HyperOS / AOSP gallery grid
+         * with albums, camera shortcut, and multi-select up to [maxCount]).
+         */
+        @android.annotation.TargetApi(Build.VERSION_CODES.TIRAMISU)
+        internal fun buildPhotoPickerIntent(maxCount: Int, systemMaxLimit: Int): Intent =
+            Intent(MediaStore.ACTION_PICK_IMAGES).apply {
+                type = "image/*"
+                val clamped = minOf(maxCount, systemMaxLimit).coerceAtLeast(1)
+                if (clamped > 1) {
+                    putExtra(MediaStore.EXTRA_PICK_IMAGES_MAX, clamped)
+                }
+                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            }
+
+        internal fun buildDocumentImageIntent(allowMultiple: Boolean): Intent =
+            Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
+                addCategory(Intent.CATEGORY_OPENABLE)
+                type = "image/*"
+                if (allowMultiple) {
+                    putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true)
+                }
+                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            }
+
+        internal fun extractPickedUris(data: Intent?, maxCount: Int): List<Uri> {
+            if (data == null || maxCount <= 0) return emptyList()
+            val out = LinkedHashSet<Uri>()
+            val clip = data.clipData
+            if (clip != null && clip.itemCount > 0) {
+                for (i in 0 until clip.itemCount) {
+                    if (out.size >= maxCount) break
+                    clip.getItemAt(i)?.uri?.let { out.add(it) }
+                }
+            }
+            if (out.isEmpty()) {
+                data.data?.let { out.add(it) }
+            }
+            return out.toList()
+        }
     }
 }

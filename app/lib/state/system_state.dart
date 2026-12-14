@@ -320,6 +320,25 @@ class SystemToolsController extends Notifier<SystemToolsState> {
 
   Future<PickedMediaItem?> pickImage() => _invokePicker('pickImage');
 
+  Future<List<PickedMediaItem>> pickImages({int maxCount = 9}) async {
+    final limit = maxCount.clamp(1, 20);
+    try {
+      final raw = await _channel.invokeMethod<List<Object?>>(
+        'pickImages',
+        {'maxCount': limit},
+      );
+      if (raw == null || raw.isEmpty) return const [];
+      return [
+        for (final entry in raw)
+          if (entry is Map<Object?, Object?>) PickedMediaItem.fromMap(entry),
+      ];
+    } on MissingPluginException {
+      return const [];
+    } on PlatformException {
+      return const [];
+    }
+  }
+
   Future<PickedMediaItem?> capturePhoto() => _invokePicker('capturePhoto');
 
   Future<PickedMediaItem?> pickFile() => _invokePicker('pickFile');

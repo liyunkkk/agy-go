@@ -15,6 +15,7 @@ import io.github.kailian5922.agy_go.pet.PetPlugin
 import io.github.kailian5922.agy_go.phone.PhoneController
 import io.github.kailian5922.agy_go.phone.PhonePlugin
 import io.github.kailian5922.agy_go.phone.VirtualDisplayViewFactory
+import io.github.kailian5922.agy_go.runtime.LaunchStart
 import io.github.kailian5922.agy_go.runtime.RuntimePlugin
 import io.github.kailian5922.agy_go.system.SystemPlugin
 import io.github.kailian5922.agy_go.voice.VoicePlugin
@@ -30,6 +31,7 @@ class MainActivity : FlutterActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        LaunchStart.onActivityCreate(applicationContext)
         val prefs = getSharedPreferences(UI_PREFS, Context.MODE_PRIVATE)
         hideStatusBar = prefs.getBoolean(KEY_HIDE_STATUS_BAR, true)
         configureEdgeToEdge()

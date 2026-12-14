@@ -15,6 +15,7 @@ import 'state/phone_state.dart';
 import 'state/runtime_state.dart';
 import 'state/settings_state.dart';
 import 'ui/common/side_insets.dart';
+import 'ui/launch/launch_overlay.dart';
 import 'ui/shell/home_shell.dart';
 import 'ui/theme/theme.dart';
 
@@ -31,10 +32,17 @@ final _backgroundKeepAliveNeededProvider = Provider<bool>((ref) {
 });
 
 class AgyGoApp extends ConsumerStatefulWidget {
-  const AgyGoApp({super.key, this.home});
+  const AgyGoApp({
+    super.key,
+    this.home,
+    this.showLaunchOverlay = false,
+  });
 
   /// Replaces [HomeShell] in widget tests.
   final Widget? home;
+
+  /// True on real Android cold launches when the launch animation is enabled.
+  final bool showLaunchOverlay;
 
   @override
   ConsumerState<AgyGoApp> createState() => _AgyGoAppState();
@@ -58,6 +66,8 @@ class _AgyGoAppState extends ConsumerState<AgyGoApp>
   late ThemeData _light;
   late ThemeData _dark;
   bool _settled = false;
+  late bool _launchOverlayVisible =
+      widget.showLaunchOverlay && widget.home == null;
   final _layersKey = GlobalKey(debugLabel: 'agy app layers');
 
   @override
@@ -265,7 +275,20 @@ class _AgyGoAppState extends ConsumerState<AgyGoApp>
         child: AppMotionScope(
           key: _layersKey,
           fluid: fluid,
-          child: MirroredSideInsets(child: child!),
+          child: Stack(
+            fit: StackFit.expand,
+            children: [
+              MirroredSideInsets(child: child!),
+              if (_launchOverlayVisible)
+                LaunchOverlay(
+                  onFinished: () {
+                    if (mounted) {
+                      setState(() => _launchOverlayVisible = false);
+                    }
+                  },
+                ),
+            ],
+          ),
         ),
       ),
       home: widget.home ?? const HomeShell(),

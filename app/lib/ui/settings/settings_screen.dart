@@ -916,6 +916,15 @@ class AppearancePage extends ConsumerWidget {
               value: settings.fluidMotion,
               onChanged: (v) => unawaited(notifier.setFluidMotion(v)),
             ),
+            SettingsSwitchTile(
+              icon: AppIcons.edgeGlow,
+              tint: SettingsHues.appearance,
+              title: '启动动画',
+              subtitle: '冷启动时衔接本机引擎预热，轻点屏幕可随时跳过',
+              value: settings.launchAnimationEnabled,
+              onChanged: (v) =>
+                  unawaited(notifier.setLaunchAnimationEnabled(v)),
+            ),
           ],
         ),
       ],

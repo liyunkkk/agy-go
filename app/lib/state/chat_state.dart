@@ -1539,6 +1539,11 @@ class ChatController extends Notifier<ChatState> {
     state = state.copyWith(attachments: [...state.attachments, item]);
   }
 
+  void addAttachments(List<ChatAttachment> items) {
+    if (items.isEmpty) return;
+    state = state.copyWith(attachments: [...state.attachments, ...items]);
+  }
+
   void removeAttachment(String id) {
     state = state.copyWith(
       attachments: state.attachments.where((a) => a.id != id).toList(),

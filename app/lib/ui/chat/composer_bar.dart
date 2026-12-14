@@ -405,6 +405,8 @@ class _ComposerBarState extends ConsumerState<ComposerBar> {
     _focusNode.requestFocus();
   }
 
+  static const int _maxGalleryPickCount = 9;
+
   Future<void> _attachFrom(Future<PickedMediaItem?> Function() picker) async {
     final item = await picker();
     if (!mounted || item == null) return;
@@ -420,6 +422,25 @@ class _ComposerBarState extends ConsumerState<ComposerBar> {
     );
   }
 
+  Future<void> _attachFromGallery() async {
+    final items = await ref
+        .read(systemToolsProvider.notifier)
+        .pickImages(maxCount: _maxGalleryPickCount);
+    if (!mounted || items.isEmpty) return;
+    final stamp = DateTime.now().microsecondsSinceEpoch;
+    ref.read(chatProvider.notifier).addAttachments([
+      for (var i = 0; i < items.length; i++)
+        ChatAttachment(
+          id: '$stamp-$i-${items[i].name}',
+          name: items[i].name,
+          path: items[i].path,
+          mimeType: items[i].mimeType,
+          sizeBytes: items[i].sizeBytes,
+          bytes: items[i].bytes,
+        ),
+    ]);
+  }
+
   Future<void> _openPlusPanel() async {
     _focusNode.unfocus();
     final choice = await showAppSheet<String>(
@@ -432,7 +453,7 @@ class _ComposerBarState extends ConsumerState<ComposerBar> {
     if (!mounted || choice == null) return;
     switch (choice) {
       case 'gallery':
-        await _attachFrom(ref.read(systemToolsProvider.notifier).pickImage);
+        await _attachFromGallery();
       case 'camera':
         await _attachFrom(ref.read(systemToolsProvider.notifier).capturePhoto);
       case 'pick_file':
