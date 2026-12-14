@@ -113,6 +113,7 @@ void main() {
         expect(finished, isFalse);
 
         await tester.tap(find.byKey(const ValueKey('launch-overlay-surface')));
+        await tester.pump();
         await tester.pump(const Duration(milliseconds: 200));
 
         expect(finished, isTrue);
