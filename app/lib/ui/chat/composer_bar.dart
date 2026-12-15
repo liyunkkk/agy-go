@@ -1431,7 +1431,8 @@ class _PlusPanelBody extends ConsumerWidget {
     final secondaryTiles = [
       ('mention', AppIcons.mention, '引用 @', 2),
       ('files', AppIcons.files, '工作区文件', 5),
-      ('terminal', AppIcons.terminal, '终端', 6),
+      if (settings.slimMode.showTerminal)
+        ('terminal', AppIcons.terminal, '终端', 6),
     ];
 
     return SafeArea(
@@ -1534,24 +1535,25 @@ class _PlusPanelBody extends ConsumerWidget {
                   subtitle: '查看 5 小时 / 周剩余额度与上下文占用',
                   onTap: () => Navigator.of(context).pop('usage'),
                 ),
-                ListPageRow(
-                  icon: AppIcons.phoneControl,
-                  title: '手机操控 (MCP)',
-                  trailing: Row(
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      Text(
-                        phoneOn ? '已开启' : '未开启',
-                        style: Theme.of(context).textTheme.bodySmall?.copyWith(
-                          color: phoneOn ? dsh.success : dsh.textTertiary,
+                if (settings.slimMode.showPhoneControl)
+                  ListPageRow(
+                    icon: AppIcons.phoneControl,
+                    title: '手机操控 (MCP)',
+                    trailing: Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        Text(
+                          phoneOn ? '已开启' : '未开启',
+                          style: Theme.of(context).textTheme.bodySmall?.copyWith(
+                            color: phoneOn ? dsh.success : dsh.textTertiary,
+                          ),
                         ),
-                      ),
-                      const SizedBox(width: 4),
-                      const Icon(AppIcons.disclosure, size: 16),
-                    ],
+                        const SizedBox(width: 4),
+                        const Icon(AppIcons.disclosure, size: 16),
+                      ],
+                    ),
+                    onTap: () => Navigator.of(context).pop('phone'),
                   ),
-                  onTap: () => Navigator.of(context).pop('phone'),
-                ),
               ],
             ),
           ],

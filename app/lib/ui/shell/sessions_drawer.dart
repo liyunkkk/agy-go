@@ -18,6 +18,7 @@ import '../../state/hosts_state.dart';
 import '../../state/remote_control_state.dart';
 import '../../state/runtime_state.dart';
 import '../../state/sessions_state.dart';
+import '../../state/settings_state.dart';
 import '../../state/workspaces_state.dart';
 import '../common/app_sheet.dart';
 import '../common/empty_view.dart';
@@ -1189,6 +1190,7 @@ Future<void> showHostSwitcherSheet(
       builder: (context, ref, _) {
         final hosts = ref.watch(hostsProvider);
         final runtime = ref.watch(localRuntimeProvider.select((s) => s.status));
+        final showSsh = ref.watch(settingsProvider.select((s) => s.slimMode.showSsh));
         const margin = EdgeInsets.fromLTRB(
           SheetTitleBar.inset,
           0,
@@ -1227,7 +1229,7 @@ Future<void> showHostSwitcherSheet(
                     ),
                   ],
                 ),
-                if (hosts.sshHosts.isNotEmpty)
+                if (showSsh && hosts.sshHosts.isNotEmpty)
                   SheetGroup(
                     title: 'SSH 远程主机',
                     margin: margin,
@@ -1252,27 +1254,28 @@ Future<void> showHostSwitcherSheet(
                         ),
                     ],
                   ),
-                SheetGroup(
-                  margin: margin,
-                  children: [
-                    ListPageRow(
-                      icon: AppIcons.remoteHosts,
-                      title: '管理 SSH 远程主机',
-                      onTap: () {
-                        Navigator.pop(sheet);
-                        if (onManage != null) {
-                          onManage();
-                        } else {
-                          Navigator.of(context).push(
-                            MaterialPageRoute<void>(
-                              builder: (_) => const SshHostsScreen(),
-                            ),
-                          );
-                        }
-                      },
-                    ),
-                  ],
-                ),
+                if (showSsh)
+                  SheetGroup(
+                    margin: margin,
+                    children: [
+                      ListPageRow(
+                        icon: AppIcons.remoteHosts,
+                        title: '管理 SSH 远程主机',
+                        onTap: () {
+                          Navigator.pop(sheet);
+                          if (onManage != null) {
+                            onManage();
+                          } else {
+                            Navigator.of(context).push(
+                              MaterialPageRoute<void>(
+                                builder: (_) => const SshHostsScreen(),
+                              ),
+                            );
+                          }
+                        },
+                      ),
+                    ],
+                  ),
                 const SizedBox(height: 4),
               ],
             ),

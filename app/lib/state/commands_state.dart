@@ -7,6 +7,7 @@ import 'package:material_ui/material_ui.dart';
 import '../ui/theme/app_icons.dart';
 import 'agy_config_state.dart';
 import 'chat_state.dart';
+import 'settings_state.dart';
 
 enum SlashCommandKind {
   /// Executed directly by AGY Go UI (opens native sheet/page or calls ACP RPC).
@@ -463,9 +464,16 @@ final slashCommandsProvider = Provider<List<SlashCommand>>((ref) {
     chatProvider.select((c) => c.transcript.availableCommands),
   );
   final skills = ref.watch(agyConfigProvider.select((c) => c.skills));
+  final slim = ref.watch(settingsProvider.select((s) => s.slimMode));
 
-  final seen = <String>{for (final c in builtInAgySlashCommands) c.name};
-  final merged = <SlashCommand>[...builtInAgySlashCommands];
+  final baseCommands = [
+    for (final c in builtInAgySlashCommands)
+      if ((c.name != 'terminal' || slim.showTerminal) &&
+          (c.name != 'phone' || slim.showPhoneControl))
+        c,
+  ];
+  final seen = <String>{for (final c in baseCommands) c.name};
+  final merged = <SlashCommand>[...baseCommands];
 
   for (final acp in liveAcp) {
     final name = acp.name.trim();

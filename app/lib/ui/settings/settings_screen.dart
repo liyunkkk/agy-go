@@ -229,18 +229,19 @@ class SettingsScreen extends ConsumerWidget {
         SettingsSection(
           title: s.sectionAbilities,
           children: [
-            SettingsTile(
-              icon: AppIcons.phoneControl,
-              tint: SettingsHues.abilities,
-              title: s.tr('手机操控（MCP）', 'Phone Control (MCP)'),
-              value: Text(
-                phoneValue,
-                style: phoneValue == s.tr('还差一步', 'Setup needed')
-                    ? TextStyle(color: colors.warning)
-                    : null,
+            if (settings.slimMode.showPhoneControl)
+              SettingsTile(
+                icon: AppIcons.phoneControl,
+                tint: SettingsHues.abilities,
+                title: s.tr('手机操控（MCP）', 'Phone Control (MCP)'),
+                value: Text(
+                  phoneValue,
+                  style: phoneValue == s.tr('还差一步', 'Setup needed')
+                      ? TextStyle(color: colors.warning)
+                      : null,
+                ),
+                onTap: () => _push(context, const PhoneControlScreen()),
               ),
-              onTap: () => _push(context, const PhoneControlScreen()),
-            ),
             SettingsTile(
               icon: Icons.terminal_rounded,
               tint: SettingsHues.abilities,
@@ -298,13 +299,14 @@ class SettingsScreen extends ConsumerWidget {
               value: settings.foldCompletedTurns,
               onChanged: (v) => unawaited(notifier.setFoldCompletedTurns(v)),
             ),
-            SettingsTile(
-              icon: AppIcons.pet,
-              tint: SettingsHues.appearance,
-              title: s.pet,
-              value: Text(pet.showInApp ? s.tr('已显示', 'Shown') : s.tr('已隐藏', 'Hidden')),
-              onTap: () => _push(context, const PetSettingsPage()),
-            ),
+            if (settings.slimMode.showPet)
+              SettingsTile(
+                icon: AppIcons.pet,
+                tint: SettingsHues.appearance,
+                title: s.pet,
+                value: Text(pet.showInApp ? s.tr('已显示', 'Shown') : s.tr('已隐藏', 'Hidden')),
+                onTap: () => _push(context, const PetSettingsPage()),
+              ),
           ],
         ),
         SettingsSection(
@@ -410,15 +412,16 @@ class SettingsScreen extends ConsumerWidget {
               value: Text(settings.localRuntimeMode.shortLabel),
               onTap: () => unawaited(showRuntimeModePickerSheet(context, ref)),
             ),
-            SettingsTile(
-              icon: AppIcons.remoteHosts,
-              tint: SettingsHues.hosts,
-              title: 'SSH 远程主机',
-              value: hosts.sshHosts.isEmpty
-                  ? null
-                  : Text('${hosts.sshHosts.length} 台主机'),
-              onTap: () => _push(context, const SshHostsScreen()),
-            ),
+            if (settings.slimMode.showSsh)
+              SettingsTile(
+                icon: AppIcons.remoteHosts,
+                tint: SettingsHues.hosts,
+                title: 'SSH 远程主机',
+                value: hosts.sshHosts.isEmpty
+                    ? null
+                    : Text('${hosts.sshHosts.length} 台主机'),
+                onTap: () => _push(context, const SshHostsScreen()),
+              ),
           ],
         ),
         SettingsSection(
