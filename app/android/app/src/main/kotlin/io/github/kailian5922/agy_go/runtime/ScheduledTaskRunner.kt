@@ -196,8 +196,7 @@ object ScheduledTaskRunner {
                         homeDir = installer.homeDir,
                         phoneStorageMounted = phoneStorageMounted,
                     )
-                    emptyList<String>() + agyArgs,
-                    )
+                    emptyList<String>()
                 }
                 RuntimeBackend.PROOT -> {
                     val guestCwd = AgyProcess.resolveProotGuestWorkdir(

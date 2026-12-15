@@ -28,7 +28,7 @@ class ScheduledTaskReceiver : BroadcastReceiver() {
         val appCtx = context.applicationContext ?: context
         Thread({
             try {
-                val res = mapOf("ok" to false, "error" to "not_supported")
+                val res = ScheduledTaskRunner.RunResult(ok = false, error = "not_supported")
                 ScheduledTaskRunner.recordBackgroundRun(appCtx, taskId, res)
                 val nextAt = ScheduledTaskRunner.computeNextTriggerMs(
                     frequency = frequency,
