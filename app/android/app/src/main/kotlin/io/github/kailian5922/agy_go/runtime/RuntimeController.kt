@@ -1680,7 +1680,7 @@ class RuntimeController private constructor(private val context: Context) {
                         directory(installer.workspaceDir)
                         val env = environment()
                         env["HOME"] = installer.homeDir.absolutePath
-                        env["TMPDIR"] = installer.tmpDir.absolutePath
+                        env["TMPDIR"] = context.cacheDir.absolutePath
                         env.putAll(extraEnv)
                     }
                 }
