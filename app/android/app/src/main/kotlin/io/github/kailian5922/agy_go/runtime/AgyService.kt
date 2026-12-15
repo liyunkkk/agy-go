@@ -654,10 +654,6 @@ class AgyService : Service() {
             if (releaseKernelAsync) {
                 KernelWakeLock.setHeld(false)
             }
-        }
-
-        private fun releaseActiveTurnLocksLocked() {
-            releaseActiveTurnLocksLocked()
             stopSilentAudioLocked()
         }
 
