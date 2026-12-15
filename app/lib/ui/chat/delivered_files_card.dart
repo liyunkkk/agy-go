@@ -249,10 +249,12 @@ class DeliveredFilesCard extends StatefulWidget {
     super.key,
     required this.files,
     this.onOpenTarget,
+    this.onPreviewFile,
   });
 
   final List<DeliveredFileItem> files;
   final void Function(String target, {String? title})? onOpenTarget;
+  final void Function(String target, {String? title})? onPreviewFile;
 
   static const int shownCount = 4;
 
