@@ -2,14 +2,15 @@
 // Native Antigravity CLI (`agy`) customizations: Custom Agents, Lifecycle Hooks (`hooks.json`), and Plugins (`plugin.json` / `config.json`).
 
 import 'dart:async';
-import 'dart:io';
 
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../../state/agy_config_state.dart';
+import '../../state/plugin_detail_state.dart';
+import '../../state/plugin_marketplace_state.dart';
+import '../../state/plugin_preflight.dart';
 import '../../state/settings_state.dart';
-import '../chat/diff_and_output_page.dart';
 import '../common/app_dialog.dart';
 import '../common/app_sheet.dart';
 import '../common/brief_notice.dart';
@@ -18,6 +19,9 @@ import '../common/list_page_row.dart';
 import '../common/settings_widgets.dart';
 import '../shell/page_frame.dart';
 import '../theme/theme.dart';
+import 'plugin_brand_icon.dart';
+import 'plugin_marketplace_view.dart';
+import 'plugin_runtime_deps_sheet.dart';
 
 // ─────────────────────────────────────────────────────────────────────────────
 // 1. Custom Agents Management Page (/agents)
@@ -315,7 +319,7 @@ class _HooksPageState extends ConsumerState<HooksPage> {
             child: Text(
               switch (runtimeMode) {
                 LocalRuntimeMode.droidspaces =>
-                  '当前为 Droidspaces 原生 Linux 容器模式：Hook 命令以原生内核性能运行，可使用完整 bash / python3 / git 等工具链。',
+                  '当前为 Droidspaces 原生 Linux 容器模式：Hook 命令以原生内核性能运行，可使用完整 bash / python3 / git / node 等工具链。',
                 LocalRuntimeMode.nativeBionic =>
                   '当前为原生 Bionic 备用模式：Hook 命令通过 /system/bin/sh 执行，如需 python3 / git / node 脚本建议切换回 Droidspaces 容器。',
               },
@@ -424,14 +428,16 @@ class _HooksPageState extends ConsumerState<HooksPage> {
 // ─────────────────────────────────────────────────────────────────────────────
 
 class PluginsPage extends ConsumerStatefulWidget {
-  const PluginsPage({super.key});
+  const PluginsPage({super.key, this.initialTab = 0});
+
+  final int initialTab;
 
   @override
   ConsumerState<PluginsPage> createState() => _PluginsPageState();
 }
 
 class _PluginsPageState extends ConsumerState<PluginsPage> {
-  int _tab = 0; // 0 = discovered plugins, 1 = plugins.json
+  late int _tab = widget.initialTab; // 0 = marketplace, 1 = installed, 2 = custom
   bool _rawGlobal = true;
   final _rawCtrl = TextEditingController();
   bool _rawSynced = false;
@@ -460,31 +466,21 @@ class _PluginsPageState extends ConsumerState<PluginsPage> {
     }
   }
 
-  Future<void> _openPluginManifest(AgyPluginItem plugin) async {
-    String body;
-    try {
-      body = await File(plugin.manifestPath).readAsString();
-    } catch (_) {
-      body = '无法读取 ${plugin.manifestPath}';
-    }
-    if (!mounted) return;
-    await Navigator.of(context).push(
-      MaterialPageRoute<void>(
-        builder: (_) => OutputViewerPage(
-          title: 'Plugin: ${plugin.name}',
-          subtitle: plugin.dirPath,
-          output: body,
-        ),
-      ),
-    );
-  }
-
-  Future<void> _confirmDelete(AgyPluginItem plugin) async {
+  Future<void> _confirmUninstall({
+    required String pluginId,
+    required String displayName,
+    required String dirPath,
+    AgyPluginItem? localPlugin,
+  }) async {
     final ok = await showAppDialog<bool>(
       context: context,
       builder: (d) => AlertDialog(
-        title: Text('删除插件「${plugin.name}」？'),
-        content: Text('将删除整个插件目录：\n${plugin.dirPath}'),
+        title: Text('卸载插件「$displayName」？'),
+        content: Text(
+          dirPath.isNotEmpty
+              ? '将调用 agy plugin uninstall 并移除插件目录：\n$dirPath'
+              : '将调用 agy plugin uninstall 卸载该插件。',
+        ),
         actions: [
           TextButton(
             onPressed: () => Navigator.of(d).pop(false),
@@ -492,47 +488,119 @@ class _PluginsPageState extends ConsumerState<PluginsPage> {
           ),
           FilledButton(
             onPressed: () => Navigator.of(d).pop(true),
-            child: const Text('删除'),
+            child: const Text('卸载'),
           ),
         ],
       ),
     );
     if (ok == true) {
-      await ref.read(agyConfigProvider.notifier).deletePlugin(plugin);
-      if (mounted) showBriefNotice(context, '已删除插件 ${plugin.name}');
+      final res = await ref
+          .read(pluginMarketplaceProvider.notifier)
+          .uninstallPlugin(pluginId, localPlugin: localPlugin);
+      if (mounted) showBriefNotice(context, res.message);
     }
+  }
+
+  List<_MergedInstalledPlugin> _buildMergedInstalled(
+    AgyConfigState config,
+    PluginMarketplaceState market,
+  ) {
+    final byId = <String, _MergedInstalledPlugin>{};
+    for (final local in config.plugins) {
+      final key = local.id.toLowerCase();
+      byId[key] = _MergedInstalledPlugin(
+        id: local.id,
+        displayName: local.name,
+        description: local.description,
+        version: local.version,
+        dirPath: local.dirPath,
+        enabled: local.enabled,
+        scopeLabel: switch (local.scope) {
+          'workspace' => '工作区',
+          'external' => '外部路径',
+          _ => '全局',
+        },
+        componentBadges: local.componentBadges,
+        localPlugin: local,
+      );
+    }
+    for (final cli in market.cliInstalled) {
+      final key = cli.name.toLowerCase();
+      final existing = byId[key];
+      if (existing != null) {
+        byId[key] = _MergedInstalledPlugin(
+          id: existing.id,
+          displayName: existing.displayName,
+          description: existing.description,
+          version: cli.version.isNotEmpty ? cli.version : existing.version,
+          dirPath: existing.dirPath.isNotEmpty ? existing.dirPath : cli.path,
+          enabled: cli.enabled,
+          scopeLabel: cli.source.isNotEmpty
+              ? cli.sourceLabel
+              : existing.scopeLabel,
+          componentBadges: cli.componentBadges.isNotEmpty
+              ? cli.componentBadges
+              : existing.componentBadges,
+          localPlugin: existing.localPlugin,
+          cliPlugin: cli,
+        );
+      } else {
+        byId[key] = _MergedInstalledPlugin(
+          id: cli.name,
+          displayName: cli.name,
+          description: '',
+          version: cli.version,
+          dirPath: cli.path,
+          enabled: cli.enabled,
+          scopeLabel: cli.sourceLabel,
+          componentBadges: cli.componentBadges,
+          cliPlugin: cli,
+        );
+      }
+    }
+    final list = byId.values.toList()
+      ..sort(
+        (a, b) =>
+            a.displayName.toLowerCase().compareTo(b.displayName.toLowerCase()),
+      );
+    return list;
   }
 
   @override
   Widget build(BuildContext context) {
     final config = ref.watch(agyConfigProvider);
+    final market = ref.watch(pluginMarketplaceProvider);
+    final toolchain = ref.watch(runtimeToolchainProvider);
     final dsh = DshColors.of(context);
     if (!_rawSynced && config.loaded) {
       _syncRaw(config);
     }
 
+    final installed = _buildMergedInstalled(config, market);
+
     return AppPage.list(
       title: 'Plugins 插件管理',
       subtitle: const Text(
-        '发现与启停 Antigravity 插件（开关按官方规范写入 ~/.gemini/config/config.json）',
+        'Google Antigravity 官方插件商店、GitHub 直装、凭据配置与启停管理',
       ),
       actions: [
         GlassIconButton(
           icon: AppIcons.refresh,
-          tooltip: '重新扫描',
+          tooltip: '刷新商店与已安装插件',
           onPressed: () async {
-            await ref.read(agyConfigProvider.notifier).refresh();
+            await ref
+                .read(pluginMarketplaceProvider.notifier)
+                .refreshAll(forceCatalog: true);
             if (!context.mounted) return;
             _syncRaw(ref.read(agyConfigProvider));
-            showBriefNotice(context, '已重新扫描插件');
+            showBriefNotice(context, '已刷新官方商店目录与本地插件');
           },
         ),
-        if (_tab == 0)
-          GlassIconButton(
-            icon: AppIcons.add,
-            tooltip: '创建插件',
-            onPressed: () => unawaited(_showCreatePluginSheet()),
-          ),
+        GlassIconButton(
+          icon: AppIcons.add,
+          tooltip: '新建本地插件模板',
+          onPressed: () => unawaited(_showCreatePluginSheet()),
+        ),
       ],
       children: [
         Padding(
@@ -541,62 +609,210 @@ class _PluginsPageState extends ConsumerState<PluginsPage> {
             selected: _tab,
             onChanged: (v) {
               setState(() => _tab = v);
-              if (v == 1) _syncRaw(ref.read(agyConfigProvider));
+              if (v == 1) {
+                unawaited(
+                  ref
+                      .read(pluginMarketplaceProvider.notifier)
+                      .refreshInstalledFromCli(),
+                );
+              } else if (v == 2) {
+                _syncRaw(ref.read(agyConfigProvider));
+              }
             },
             segments: [
-              PillSegment(0, '已发现插件 (${config.plugins.length})'),
-              const PillSegment(1, 'plugins.json 路径'),
+              const PillSegment(0, '插件商店'),
+              PillSegment(1, '已安装 (${installed.length})'),
+              const PillSegment(2, '自定义'),
             ],
           ),
         ),
-        if (_tab == 0) ...[
-          if (config.plugins.isEmpty)
+        if (_tab == 0)
+          const PluginMarketplaceDiscoverSection()
+        else if (_tab == 1) ...[
+          ListPageCard(
+            children: [
+              SettingsTile(
+                key: const ValueKey('installed-plugins-runtime-deps-tile'),
+                icon: AppIcons.tool,
+                tint: 2,
+                title: '插件基础运行库',
+                subtitle: toolchain.isLinuxContainer
+                    ? 'curl · git · jq · python3 · node（解锁脚本与本地 stdio MCP）'
+                    : '当前为原生 Bionic，切换至 Appine Debian 13 后可一键安装',
+                value: Text(
+                  toolchain.probing && !toolchain.probed
+                      ? '检测中'
+                      : (toolchain.hasFullBundle
+                            ? '已齐备'
+                            : '${toolchain.installedCoreCount}/5 已装'),
+                ),
+                onTap: () =>
+                    unawaited(showPluginRuntimeDepsSheet(context, ref)),
+              ),
+            ],
+          ),
+          const SizedBox(height: 12),
+          if (installed.isEmpty)
             EmptyView(
               icon: AppIcons.artifacts,
-              title: '未发现已安装的 Plugin',
+              title: '尚未安装任何插件',
               message:
-                  'Plugin 可将 Skills、Rules、Custom Agents、Hooks 与 MCP 打包在 ~/.gemini/config/plugins/<名称>/ 或工作区 .agents/plugins/<名称>/ 中统一启停。',
-              actionLabel: '新建本地插件模板',
-              onAction: () => unawaited(_showCreatePluginSheet()),
+                  '可前往「插件商店」一键挑选 Google 官方或合作伙伴插件，或通过「自定义」粘贴 GitHub 链接安装，也可创建本地插件模板。',
+              actionLabel: '逛一逛官方插件商店',
+              onAction: () => setState(() => _tab = 0),
             )
           else
             ListPageCard(
-              title: '已扫描插件 (${config.plugins.length})',
+              title: '已安装插件 (${installed.length})',
               children: [
-                for (final plugin in config.plugins)
-                  ListPageRow(
-                    icon: AppIcons.artifacts,
-                    title: plugin.name,
-                    titleNote: [
-                      switch (plugin.scope) {
-                        'workspace' => '工作区',
-                        'external' => '外部路径',
-                        _ => '全局',
-                      },
-                      if (plugin.version.isNotEmpty) 'v${plugin.version}',
-                    ].join(' · '),
-                    subtitle: [
-                      if (plugin.description.isNotEmpty) plugin.description,
-                      if (plugin.componentBadges.isNotEmpty)
-                        plugin.componentBadges.join(' · ')
-                      else
-                        plugin.dirPath,
-                    ].join('\n'),
-                    subtitleMaxLines: 2,
-                    trailing: LiquidToggle(
-                      value: plugin.enabled,
-                      onChanged: (v) => unawaited(
-                        ref
-                            .read(agyConfigProvider.notifier)
-                            .setPluginEnabled(plugin, v),
+                for (final item in installed) ...[
+                  () {
+                    final catalogEntry = market.catalog
+                        .cast<MarketplacePluginEntry?>()
+                        .firstWhere(
+                          (e) => e?.id.toLowerCase() == item.id.toLowerCase(),
+                          orElse: () => null,
+                        );
+                    return ListPageRow(
+                      key: ValueKey('installed-plugin-${item.id}'),
+                      leadingWidth: 44,
+                      leading: PluginBrandIcon(
+                        pluginId: item.id,
+                        displayName: item.displayName,
+                        iconUrl: catalogEntry?.iconUrl ?? '',
+                        localIconPath: resolveLocalPluginIconPath(item.dirPath),
+                        shelf: catalogEntry?.shelf,
+                        publisher:
+                            catalogEntry?.publisher ??
+                            MarketplacePublisher.community,
+                        size: 36,
+                        borderRadius: 10,
                       ),
-                    ),
-                    onTap: () => unawaited(_openPluginManifest(plugin)),
-                    onLongPress: () => unawaited(_confirmDelete(plugin)),
-                  ),
+                      title: item.displayName,
+                      titleNote: [
+                        item.scopeLabel,
+                        if (item.version.isNotEmpty) 'v${item.version}',
+                      ].join(' · '),
+                      subtitle: [
+                        if (item.description.isNotEmpty) item.description,
+                        if (item.componentBadges.isNotEmpty)
+                          item.componentBadges.join(' · ')
+                        else if (item.dirPath.isNotEmpty)
+                          item.dirPath,
+                      ].join('\n'),
+                      subtitleMaxLines: 2,
+                      trailing: Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          if (item.dirPath.isNotEmpty)
+                            IconButton(
+                              key: ValueKey('installed-plugin-cred-${item.id}'),
+                              icon: const Icon(AppIcons.apiKey, size: 17),
+                              tooltip: '配置凭据 / OAuth',
+                              onPressed: () => unawaited(
+                                showPluginCredentialsSheet(
+                                  context,
+                                  ref,
+                                  pluginId: item.id,
+                                  displayName: item.displayName,
+                                  pluginDir: item.dirPath,
+                                  iconUrl: catalogEntry?.iconUrl ?? '',
+                                  localPlugin: item.localPlugin,
+                                  mobileCompat: catalogEntry?.mobileCompat,
+                                ),
+                              ),
+                            ),
+                          if (market.busyIds.contains(item.id.toLowerCase()))
+                            const Padding(
+                              padding: EdgeInsets.symmetric(horizontal: 10),
+                              child: SizedBox(
+                                width: 18,
+                                height: 18,
+                                child: CircularProgressIndicator(
+                                  strokeWidth: 2,
+                                ),
+                              ),
+                            )
+                          else
+                            LiquidToggle(
+                              value: item.enabled,
+                              onChanged: (v) async {
+                                final res = await ref
+                                    .read(pluginMarketplaceProvider.notifier)
+                                    .setPluginEnabled(
+                                      item.id,
+                                      v,
+                                      localPlugin: item.localPlugin,
+                                    );
+                                if (!context.mounted) return;
+                                if (res.needsCredentialSetup &&
+                                    item.dirPath.isNotEmpty) {
+                                  await showPluginCredentialsSheet(
+                                    context,
+                                    ref,
+                                    pluginId: item.id,
+                                    displayName: item.displayName,
+                                    pluginDir: item.dirPath,
+                                    iconUrl: catalogEntry?.iconUrl ?? '',
+                                    localPlugin: item.localPlugin,
+                                    mobileCompat: catalogEntry?.mobileCompat,
+                                  );
+                                } else if (!res.ok) {
+                                  showBriefNotice(context, res.message);
+                                }
+                              },
+                            ),
+                        ],
+                      ),
+                      onTap: () {
+                        final targetEntry =
+                            catalogEntry ??
+                            MarketplacePluginEntry(
+                              id: item.id,
+                              marketplace: item.cliPlugin?.source.isNotEmpty == true
+                                  ? item.cliPlugin!.source
+                                  : 'local',
+                              displayName: item.displayName,
+                              zhSubtitle: item.scopeLabel,
+                              description: item.description,
+                              publisher: MarketplacePublisher.community,
+                              shelf: MarketplaceShelf.devTools,
+                            );
+                        unawaited(
+                          showMarketplacePluginDetailSheet(
+                            context,
+                            ref,
+                            entry: targetEntry,
+                            localPlugin: item.localPlugin,
+                            cliPlugin: item.cliPlugin,
+                          ),
+                        );
+                      },
+                      onLongPress: () => unawaited(
+                        _confirmUninstall(
+                          pluginId: item.id,
+                          displayName: item.displayName,
+                          dirPath: item.dirPath,
+                          localPlugin: item.localPlugin,
+                        ),
+                      ),
+                    );
+                  }(),
+                ],
               ],
             ),
         ] else ...[
+          const PluginCustomInstallCard(),
+          const SizedBox(height: 12),
+          Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 16),
+            child: OutlinedButton.icon(
+              onPressed: () => unawaited(_showCreatePluginSheet()),
+              icon: const Icon(AppIcons.add, size: 17),
+              label: const Text('新建本地 Plugin 开发模板'),
+            ),
+          ),
+          const SizedBox(height: 14),
           Padding(
             padding: const EdgeInsets.fromLTRB(16, 0, 16, 12),
             child: SegmentedPill<bool>(
@@ -625,8 +841,8 @@ class _PluginsPageState extends ConsumerState<PluginsPage> {
                 const SizedBox(height: 8),
                 TextField(
                   controller: _rawCtrl,
-                  minLines: 10,
-                  maxLines: 22,
+                  minLines: 8,
+                  maxLines: 18,
                   style: AppType.mono(size: 12.5),
                   decoration: const InputDecoration(
                     hintText:
@@ -655,6 +871,32 @@ class _PluginsPageState extends ConsumerState<PluginsPage> {
       ],
     );
   }
+}
+
+class _MergedInstalledPlugin {
+  const _MergedInstalledPlugin({
+    required this.id,
+    required this.displayName,
+    required this.description,
+    required this.version,
+    required this.dirPath,
+    required this.enabled,
+    required this.scopeLabel,
+    required this.componentBadges,
+    this.localPlugin,
+    this.cliPlugin,
+  });
+
+  final String id;
+  final String displayName;
+  final String description;
+  final String version;
+  final String dirPath;
+  final bool enabled;
+  final String scopeLabel;
+  final List<String> componentBadges;
+  final AgyPluginItem? localPlugin;
+  final CliInstalledPlugin? cliPlugin;
 }
 
 class _CustomAgentEditSheet extends ConsumerStatefulWidget {

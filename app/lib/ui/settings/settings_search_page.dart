@@ -6,8 +6,10 @@ import '../common/empty_view.dart';
 import '../common/list_page_row.dart';
 import '../common/search_capsule.dart';
 import '../engine/engine_screen.dart';
+import '../features/activity_heatmap_page.dart';
 import '../features/agy_customizations_pages.dart';
 import '../features/agy_extensions_pages.dart';
+import '../features/schedules_page.dart';
 import '../pet/starling_pet.dart';
 import '../phone/phone_control_screen.dart';
 import '../remote/ssh_hosts_screen.dart';
@@ -20,6 +22,7 @@ import '../web/remote_control_sheet.dart';
 import '../workspace/workspace_screen.dart';
 import '../workspace/workspaces_ui.dart';
 import 'settings_screen.dart';
+import 'slim_mode_page.dart';
 
 class _SettingSearchEntry {
   const _SettingSearchEntry({
@@ -78,6 +81,10 @@ final _catalog = <_SettingSearchEntry>[
       'api key',
       'gemini',
       'login',
+      'appine',
+      'debian',
+      'debian 13',
+      'trixie',
       'proot',
       'ubuntu',
       'linux',
@@ -181,6 +188,22 @@ final _catalog = <_SettingSearchEntry>[
     builder: (_) => const TerminalScreen(),
   ),
   _SettingSearchEntry(
+    title: '定时自动化任务',
+    subtitle: '本地 AlarmManager 调度无头 agy -p 巡检、日报与定时脚本',
+    group: '能力',
+    icon: AppIcons.scheduled,
+    keywords: ['schedule', 'cron', 'timer', 'alarm', 'auto', '定时', '计划任务', '自动化'],
+    builder: (_) => const SchedulesPage(),
+  ),
+  _SettingSearchEntry(
+    title: '来过的日子（活跃热力图）',
+    subtitle: '过去 52 周每日对话热力图、连续活跃天数与按日回溯',
+    group: '能力',
+    icon: AppIcons.calendar,
+    keywords: ['heatmap', 'activity', 'streak', 'calendar', 'stats', '热力图', '来过的日子', '活跃', '统计'],
+    builder: (_) => const ActivityHeatmapPage(),
+  ),
+  _SettingSearchEntry(
     title: '手机操控（MCP）',
     subtitle: 'Root 特权引擎（免 Shizuku）、后台虚拟屏、无障碍自动恢复与支付安全闸门',
     group: '能力',
@@ -245,8 +268,21 @@ final _catalog = <_SettingSearchEntry>[
       '壁纸',
       '配色',
       '模糊',
+      'icon',
+      'launcher',
+      '图标',
+      '动态取色',
+      '自定义主题色',
     ],
     builder: (_) => const AppearancePage(),
+  ),
+  _SettingSearchEntry(
+    title: '精简模式',
+    subtitle: '按需隐藏手机操控、极其喵、SSH、定时任务、终端或活跃热力图入口',
+    group: '通用',
+    icon: AppIcons.configure,
+    keywords: ['slim', 'minimal', 'clean', 'hide', '精简', '极简', '隐藏'],
+    builder: (_) => const SlimModePage(),
   ),
   _SettingSearchEntry(
     title: '极其喵',

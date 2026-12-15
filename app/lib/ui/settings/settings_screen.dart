@@ -4,12 +4,14 @@
 
 import 'dart:async';
 import 'dart:io';
+import 'dart:math' as math;
 
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:url_launcher/url_launcher.dart';
 
+import '../../l10n/app_strings.dart';
 import '../../runtime/runtime_models.dart';
 import '../../state/agy_config_state.dart';
 import '../../state/hosts_state.dart';
@@ -45,6 +47,7 @@ import '../system/keep_alive_screen.dart';
 import '../theme/theme.dart';
 import '../workspace/workspaces_ui.dart';
 import 'settings_search_page.dart';
+import 'slim_mode_page.dart';
 
 /// One hue per group on the settings hub (exact DSH Go SettingsHues).
 abstract final class SettingsHues {
@@ -100,42 +103,50 @@ class SettingsScreen extends ConsumerWidget {
     );
     final colors = DshColors.of(context);
     final notifier = ref.read(settingsProvider.notifier);
+    final s = ref.watch(appStringsProvider);
 
     final (engineTone, engineLabel) = _engineBadge(runtime.status);
     final phoneValue = !phone.enabled
-        ? '已关闭'
+        ? s.tr('已关闭', 'Off')
         : phone.backendReady
-        ? '已开启'
-        : '还差一步';
+        ? s.tr('已开启', 'On')
+        : s.tr('还差一步', 'Setup needed');
     final storageValue = settings.phoneStorage
-        ? (runtime.storage.granted ? '已挂载' : '需授权')
-        : '未开启';
+        ? (runtime.storage.granted ? s.tr('已挂载', 'Mounted') : s.tr('需授权', 'Needs permission'))
+        : s.tr('未开启', 'Off');
     final permSummary = settings.agentMode == AgyAgentMode.plan
-        ? '计划模式 · ${settings.toolPermission.label}'
+        ? '${s.tr('计划模式', 'Plan')} · ${settings.toolPermission.label}'
         : settings.toolPermission.label;
+    final activeAccentLabel = settings.wallpaperDynamicColor
+        ? s.tr('壁纸取色', 'Wallpaper')
+        : (settings.customAccentColor != null
+              ? s.tr('自定义', 'Custom')
+              : (s.isEn
+                    ? AppAccent.fromId(settings.accent).labelEn
+                    : AppAccent.fromId(settings.accent).label));
 
     return AppPage.list(
-      title: '设置',
+      title: s.settings,
       children: [
         Padding(
           padding: const EdgeInsets.fromLTRB(16, 0, 16, 12),
           child: SearchCapsuleButton(
-            hint: '搜索设置、审批、MCP、壁纸…',
+            hint: s.searchSettingsHint,
             onTap: () => _push(context, const SettingsSearchPage()),
           ),
         ),
         const SettingsOverview(),
         SettingsSection(
-          title: 'AI 与工作区',
+          title: s.sectionAiWorkspace,
           children: [
             SettingsTile(
               icon: AppIcons.providers,
               tint: SettingsHues.ai,
-              title: '认证与本机引擎',
+              title: s.authAndEngine,
               value: Text(
                 settings.authMode == LocalAuthMode.geminiApiKey
                     ? 'Gemini API Key'
-                    : 'Google 账号',
+                    : s.tr('Google 账号', 'Google Account'),
               ),
               onTap: () => _push(context, const EngineScreen()),
             ),
@@ -144,7 +155,7 @@ class SettingsScreen extends ConsumerWidget {
                   ? AppIcons.permissionRisky
                   : AppIcons.permissions,
               tint: settings.toolPermission.isHighRisk ? 3 : SettingsHues.ai,
-              title: '权限层级',
+              title: s.permissions,
               value: Text(
                 permSummary,
                 style: settings.toolPermission.isHighRisk
@@ -156,55 +167,55 @@ class SettingsScreen extends ConsumerWidget {
             SettingsTile(
               icon: AppIcons.plugin,
               tint: SettingsHues.ai,
-              title: 'MCP 服务管理',
-              value: Text('${agyConfig.mcpServers.length} 个配置'),
+              title: s.mcpServers,
+              value: Text('${agyConfig.mcpServers.length}'),
               onTap: () => _push(context, const McpServersPage()),
             ),
             SettingsTile(
               icon: AppIcons.skill,
               tint: SettingsHues.ai,
-              title: 'Skills 与记忆规则',
-              value: Text('${agyConfig.skills.length} 个技能'),
+              title: s.skillsAndRules,
+              value: Text('${agyConfig.skills.length}'),
               onTap: () => _push(context, const SkillsAndRulesPage()),
             ),
             SettingsTile(
               icon: AppIcons.subagents,
               tint: SettingsHues.ai,
-              title: '自定义 Agents',
-              value: Text('${agyConfig.customAgents.length} 个 Agent'),
+              title: s.customAgents,
+              value: Text('${agyConfig.customAgents.length}'),
               onTap: () => _push(context, const CustomAgentsPage()),
             ),
             SettingsTile(
               icon: AppIcons.workflow,
               tint: SettingsHues.ai,
-              title: '生命周期 Hooks',
-              value: Text('${agyConfig.hooks.length} 个钩子'),
+              title: s.hooks,
+              value: Text('${agyConfig.hooks.length}'),
               onTap: () => _push(context, const HooksPage()),
             ),
             SettingsTile(
               icon: AppIcons.artifacts,
               tint: SettingsHues.ai,
-              title: 'Plugins 插件管理',
-              value: Text('${agyConfig.plugins.length} 个插件'),
+              title: s.plugins,
+              value: Text('${agyConfig.plugins.length}'),
               onTap: () => _push(context, const PluginsPage()),
             ),
             SettingsTile(
               icon: AppIcons.configure,
               tint: SettingsHues.ai,
-              title: '引擎参数与规则 (settings.json)',
+              title: s.engineParams,
               onTap: () => _push(context, const AgyEngineParamsPage()),
             ),
             SettingsTile(
               icon: AppIcons.workspace,
               tint: SettingsHues.ai,
-              title: '工作区管理',
-              value: Text('$wsCount 个目录'),
+              title: s.workspaceManagement,
+              value: Text('$wsCount'),
               onTap: () => _push(context, const WorkspacesPage()),
             ),
             SettingsTile(
               icon: AppIcons.phoneStorage,
               tint: SettingsHues.ai,
-              title: '手机存储挂载',
+              title: s.phoneStorageMount,
               value: Text(
                 storageValue,
                 style: settings.phoneStorage && !runtime.storage.granted
@@ -216,15 +227,15 @@ class SettingsScreen extends ConsumerWidget {
           ],
         ),
         SettingsSection(
-          title: '能力',
+          title: s.sectionAbilities,
           children: [
             SettingsTile(
               icon: AppIcons.phoneControl,
               tint: SettingsHues.abilities,
-              title: '手机操控（MCP）',
+              title: s.tr('手机操控（MCP）', 'Phone Control (MCP)'),
               value: Text(
                 phoneValue,
-                style: phoneValue == '还差一步'
+                style: phoneValue == s.tr('还差一步', 'Setup needed')
                     ? TextStyle(color: colors.warning)
                     : null,
               ),
@@ -233,7 +244,7 @@ class SettingsScreen extends ConsumerWidget {
             SettingsTile(
               icon: Icons.terminal_rounded,
               tint: SettingsHues.abilities,
-              title: '终端权限（Shell Root）',
+              title: s.tr('终端权限（Shell Root）', 'Host Shell Root'),
               value: Text(
                 phone.shell.mode.pillLabel,
                 style: phone.shell.mode == PhoneShellMode.full
@@ -247,33 +258,31 @@ class SettingsScreen extends ConsumerWidget {
             SettingsTile(
               icon: AppIcons.voice,
               tint: SettingsHues.abilities,
-              title: '语音与朗读',
+              title: s.voiceAndTts,
               onTap: () => _push(context, const VoiceSettingsPage()),
             ),
             SettingsTile(
               icon: AppIcons.share,
               tint: SettingsHues.abilities,
-              title: '分享与对话回放',
+              title: s.tr('分享与对话回放', 'Share & Replay'),
               onTap: () => _push(context, const ShareScreen()),
             ),
           ],
         ),
         SettingsSection(
-          title: '外观',
+          title: s.sectionAppearance,
           children: [
             SettingsTile(
               icon: AppIcons.theme,
               tint: SettingsHues.appearance,
-              title: '外观、液态玻璃与壁纸',
-              value: Text(
-                '${settings.glassStyle.label} · ${AppAccent.fromId(settings.accent).label}',
-              ),
+              title: s.appearance,
+              value: Text('${settings.glassStyle.label} · $activeAccentLabel'),
               onTap: () => _push(context, const AppearancePage()),
             ),
             SettingsSegmentTile<double>(
               icon: AppIcons.textSize,
               tint: SettingsHues.appearance,
-              title: '聊天字号',
+              title: s.chatTextSize,
               segments: [
                 for (final (scale, label) in _chatTextScales)
                   PillSegment(scale, label),
@@ -284,53 +293,67 @@ class SettingsScreen extends ConsumerWidget {
             SettingsSwitchTile(
               icon: AppIcons.foldTurns,
               tint: SettingsHues.appearance,
-              title: '完成后折叠思考与工具步骤',
-              subtitle: '一轮回答结束后将过程收成单行摘要',
+              title: s.foldTurns,
+              subtitle: s.tr('一轮回答结束后将过程收成单行摘要', 'Collapse reasoning & tools into a one-line summary'),
               value: settings.foldCompletedTurns,
               onChanged: (v) => unawaited(notifier.setFoldCompletedTurns(v)),
             ),
             SettingsTile(
               icon: AppIcons.pet,
               tint: SettingsHues.appearance,
-              title: '极其喵',
-              value: Text(pet.showInApp ? '已显示' : '已隐藏'),
+              title: s.pet,
+              value: Text(pet.showInApp ? s.tr('已显示', 'Shown') : s.tr('已隐藏', 'Hidden')),
               onTap: () => _push(context, const PetSettingsPage()),
             ),
           ],
         ),
         SettingsSection(
-          title: '通用',
+          title: s.sectionGeneral,
           children: [
             SettingsSegmentTile<String>(
               icon: AppIcons.translate,
               tint: SettingsHues.general,
-              title: '界面语言',
-              segments: const [
-                PillSegment('system', '跟随系统'),
-                PillSegment('zh', '中文'),
-                PillSegment('en', 'English'),
+              title: s.language,
+              segments: [
+                PillSegment('system', s.followSystem),
+                const PillSegment('zh', '中文'),
+                const PillSegment('en', 'English'),
               ],
               selected: settings.localeCode,
               onChanged: (code) => unawaited(notifier.setLocaleCode(code)),
             ),
             SettingsTile(
+              icon: AppIcons.configure,
+              tint: SettingsHues.general,
+              title: s.slimMode,
+              value: Text(
+                settings.slimMode.hiddenCount == 0
+                    ? s.tr('完整', 'Full')
+                    : s.tr('隐藏 ${settings.slimMode.hiddenCount} 项', '${settings.slimMode.hiddenCount} hidden'),
+              ),
+              onTap: () => _push(context, const SlimModePage()),
+            ),
+            SettingsTile(
               icon: AppIcons.notifications,
               tint: SettingsHues.general,
-              title: '通知与胶囊提醒',
+              title: s.notifications,
               value: Text(
                 settings.liveActivityEnabled ||
                         settings.notifyOnApproval ||
                         settings.notifyOnTurnComplete
-                    ? '已开启'
-                    : '已关闭',
+                    ? s.tr('已开启', 'On')
+                    : s.tr('已关闭', 'Off'),
               ),
               onTap: () => _push(context, const NotificationSettingsPage()),
             ),
             SettingsSwitchTile(
               icon: AppIcons.tip,
               tint: SettingsHues.general,
-              title: '模型运行时保持屏幕常亮',
-              subtitle: '停留在 App 页面且模型思考/执行期间不自动熄屏，结束后恢复正常',
+              title: s.keepScreenOn,
+              subtitle: s.tr(
+                '停留在 App 页面且模型思考/执行期间不自动熄屏，结束后恢复正常',
+                'Keep the screen awake during active turns while app is open',
+              ),
               value: settings.keepScreenOnWhileRunning,
               onChanged: (v) =>
                   unawaited(notifier.setKeepScreenOnWhileRunning(v)),
@@ -338,17 +361,22 @@ class SettingsScreen extends ConsumerWidget {
             SettingsSwitchTile(
               icon: AppIcons.sidebar,
               tint: SettingsHues.general,
-              title: '右侧左滑快捷面板',
-              subtitle: '在对话页向左轻滑打开快捷导航与会话控制',
+              title: s.quickPanelSwipe,
+              subtitle: s.tr(
+                '在对话页向左轻滑打开快捷导航与会话控制',
+                'Swipe left in chat to open quick navigation & controls',
+              ),
               value: settings.quickPanelSwipe,
               onChanged: (v) => unawaited(notifier.setQuickPanelSwipe(v)),
             ),
             SettingsTile(
               icon: AppIcons.keepAlive,
               tint: SettingsHues.general,
-              title: '后台保活与更新',
+              title: s.tr('后台保活与更新', 'Keep-Alive & Updates'),
               value: Text(
-                sys.device.ignoringBatteryOptimizations ? '已放行' : '建议设置',
+                sys.device.ignoringBatteryOptimizations
+                    ? s.tr('已放行', 'Allowed')
+                    : s.tr('建议设置', 'Recommended'),
                 style: !sys.device.ignoringBatteryOptimizations
                     ? TextStyle(color: colors.warning)
                     : null,
@@ -358,8 +386,8 @@ class SettingsScreen extends ConsumerWidget {
             SettingsTile(
               icon: AppIcons.systemAccess,
               tint: SettingsHues.general,
-              title: '系统权限',
-              subtitle: '存储、无障碍、悬浮窗与省电策略',
+              title: s.systemAccess,
+              subtitle: s.tr('存储、无障碍、悬浮窗与省电策略', 'Storage, accessibility, overlay & battery'),
               onTap: () => _push(context, const SystemAccessPage()),
             ),
           ],
@@ -631,9 +659,11 @@ class _PhoneStoragePageState extends ConsumerState<PhoneStoragePage> {
             ),
             InfoRow(
               label: '运行模式',
-              value: st.executionMode == 'droidspaces'
-                  ? 'Droidspaces 原生容器 (${st.droidspacesContainer})'
-                  : 'Android 原生 Bionic (直通 + ~/手机存储)',
+              value: switch (st.executionMode) {
+                'droidspaces' =>
+                  'Droidspaces 原生容器 (${st.droidspacesContainer})',
+                _ => 'Android 原生 Bionic (直通 + ~/手机存储)',
+              },
             ),
             SettingsTile(
               icon: AppIcons.workspace,
@@ -805,10 +835,10 @@ class AppearancePage extends ConsumerWidget {
           ],
         ),
         SettingsSection(
-          title: '主题配色',
+          title: '主题配色与动态取色',
           children: [
             Padding(
-              padding: const EdgeInsets.all(14),
+              padding: const EdgeInsets.fromLTRB(14, 14, 14, 6),
               child: Wrap(
                 spacing: 10,
                 runSpacing: 10,
@@ -817,11 +847,54 @@ class AppearancePage extends ConsumerWidget {
                     _AccentPill(
                       preset: preset,
                       color: preset.seedFor(brightness),
-                      selected: preset.id == settings.accent.name,
+                      selected:
+                          settings.customAccentColor == null &&
+                          preset.id == settings.accent.name,
                       onTap: () => unawaited(
                         notifier.setAccent(AppAccentId.parse(preset.id)),
                       ),
                     ),
+                ],
+              ),
+            ),
+            Padding(
+              padding: const EdgeInsets.fromLTRB(14, 4, 14, 12),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    '自定义色盘',
+                    style: Theme.of(context).textTheme.labelMedium?.copyWith(
+                      color: DshColors.of(context).textTertiary,
+                    ),
+                  ),
+                  const SizedBox(height: 8),
+                  Wrap(
+                    spacing: 10,
+                    runSpacing: 10,
+                    children: [
+                      for (final (label, color) in const <(String, Color)>[
+                        ('玫瑰红', Color(0xFFD6336C)),
+                        ('翡翠绿', Color(0xFF1E8E6E)),
+                        ('樱花粉', Color(0xFFC25E8A)),
+                        ('电光蓝', Color(0xFF2563EB)),
+                        ('日落橙', Color(0xFFD96B27)),
+                        ('紫罗兰', Color(0xFF7C3AED)),
+                        ('赤陶红', Color(0xFFB4533C)),
+                        ('青柠绿', Color(0xFF5C8A2F)),
+                      ])
+                        _CustomColorDot(
+                          label: label,
+                          color: color,
+                          selected:
+                              !settings.wallpaperDynamicColor &&
+                              settings.customAccentColor == color.toARGB32(),
+                          onTap: () => unawaited(
+                            notifier.setCustomAccentColor(color.toARGB32()),
+                          ),
+                        ),
+                    ],
+                  ),
                 ],
               ),
             ),
@@ -849,6 +922,21 @@ class AppearancePage extends ConsumerWidget {
                   if (context.mounted) {
                     showBriefNotice(context, '已应用全局背景壁纸');
                   }
+                }
+              },
+            ),
+            SettingsSwitchTile(
+              icon: AppIcons.color,
+              tint: SettingsHues.appearance,
+              title: '随壁纸动态取色',
+              subtitle: settings.wallpaperPath != null
+                  ? '自动从当前壁纸提取主色并生成浅/深色主题色盘'
+                  : '选择壁纸后自动提取主色并应用主题色盘',
+              value: settings.wallpaperDynamicColor,
+              onChanged: (v) async {
+                final applied = await notifier.setWallpaperDynamicColor(v);
+                if (context.mounted && v && applied) {
+                  showBriefNotice(context, '已从壁纸提取动态主题色');
                 }
               },
             ),
@@ -895,6 +983,56 @@ class AppearancePage extends ConsumerWidget {
                 },
               ),
             ],
+          ],
+        ),
+        SettingsSection(
+          title: '桌面应用图标',
+          footer: const Text(
+            '每套图标均独立配对前景与背景，支持 Android 13+ 单色主题；切换后系统桌面可能需要 1–3 秒刷新缓存，不会清除任何数据。',
+          ),
+          children: [
+            Padding(
+              padding: const EdgeInsets.all(14),
+              child: LayoutBuilder(
+                builder: (context, constraints) {
+                  final columns = constraints.maxWidth < 260 ? 2 : 3;
+                  const gap = 10.0;
+                  final tileWidth =
+                      (constraints.maxWidth - gap * (columns - 1)) / columns;
+                  final activeId = normalizeLauncherIconId(
+                    settings.launcherIcon,
+                  );
+                  return Wrap(
+                    spacing: gap,
+                    runSpacing: gap,
+                    children: [
+                      for (final spec in _kLauncherIconSpecs)
+                        SizedBox(
+                          width: tileWidth,
+                          child: _LauncherIconTile(
+                            spec: spec,
+                            selected: activeId == spec.id,
+                            onTap: () async {
+                              await notifier.setLauncherIcon(spec.id);
+                              final ok = await ref
+                                  .read(systemToolsProvider.notifier)
+                                  .setLauncherIcon(spec.id);
+                              if (context.mounted) {
+                                showBriefNotice(
+                                  context,
+                                  ok
+                                      ? '已切换桌面图标为「${spec.label}」'
+                                      : '已保存图标偏好「${spec.label}」',
+                                );
+                              }
+                            },
+                          ),
+                        ),
+                    ],
+                  );
+                },
+              ),
+            ),
           ],
         ),
         SettingsSection(
@@ -1279,6 +1417,492 @@ class _AccentPill extends StatelessWidget {
       ),
     );
   }
+}
+
+class _CustomColorDot extends StatelessWidget {
+  const _CustomColorDot({
+    required this.label,
+    required this.color,
+    required this.selected,
+    required this.onTap,
+  });
+
+  final String label;
+  final Color color;
+  final bool selected;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    final scheme = Theme.of(context).colorScheme;
+    final shape = AppShape.outlined(
+      selected ? color : scheme.outlineVariant,
+      radius: 12,
+      width: selected ? 1.5 : 0.75,
+    );
+    return Pressable(
+      child: Material(
+        color: selected ? color.withValues(alpha: 0.14) : Colors.transparent,
+        shape: shape,
+        clipBehavior: Clip.antiAlias,
+        child: InkWell(
+          onTap: onTap,
+          customBorder: shape,
+          child: Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+            child: Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Container(
+                  width: 14,
+                  height: 14,
+                  decoration: BoxDecoration(
+                    color: color,
+                    shape: BoxShape.circle,
+                  ),
+                  child: selected
+                      ? const Icon(AppIcons.done, size: 10, color: Colors.white)
+                      : null,
+                ),
+                const SizedBox(width: 6),
+                Text(
+                  label,
+                  style: Theme.of(context).textTheme.labelSmall?.copyWith(
+                    color: scheme.onSurface,
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class _LauncherIconSpec {
+  const _LauncherIconSpec({
+    required this.id,
+    required this.label,
+    required this.subtitle,
+  });
+
+  final String id;
+  final String label;
+  final String subtitle;
+}
+
+const _kLauncherIconSpecs = <_LauncherIconSpec>[
+  _LauncherIconSpec(
+    id: 'default',
+    label: '经典雾蓝',
+    subtitle: 'Original Mist',
+  ),
+  _LauncherIconSpec(
+    id: 'mallow',
+    label: '柔光糖霜',
+    subtitle: 'Agymallow',
+  ),
+  _LauncherIconSpec(
+    id: 'gradient_dark',
+    label: '幻彩黑',
+    subtitle: 'Gradient Dark',
+  ),
+  _LauncherIconSpec(
+    id: 'gradient_light',
+    label: '幻彩白',
+    subtitle: 'Gradient Light',
+  ),
+  _LauncherIconSpec(
+    id: 'zenith_dark',
+    label: '极简纯黑',
+    subtitle: 'Zenith Dark',
+  ),
+  _LauncherIconSpec(
+    id: 'zenith_light',
+    label: '极简纯白',
+    subtitle: 'Zenith Light',
+  ),
+];
+
+class _LauncherIconTile extends StatelessWidget {
+  const _LauncherIconTile({
+    required this.spec,
+    required this.selected,
+    required this.onTap,
+  });
+
+  final _LauncherIconSpec spec;
+  final bool selected;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    final scheme = Theme.of(context).colorScheme;
+    final shape = AppShape.outlined(
+      selected ? scheme.primary : scheme.outlineVariant.withValues(alpha: 0.7),
+      radius: 16,
+      width: selected ? 1.6 : 0.75,
+    );
+    return Pressable(
+      child: Material(
+        key: ValueKey('launcher-icon-${spec.id}'),
+        color: selected
+            ? scheme.primary.withValues(alpha: 0.09)
+            : Colors.transparent,
+        shape: shape,
+        clipBehavior: Clip.antiAlias,
+        child: InkWell(
+          onTap: onTap,
+          customBorder: shape,
+          child: Stack(
+            children: [
+              Padding(
+                padding: const EdgeInsets.fromLTRB(8, 12, 8, 10),
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Center(
+                      child: Container(
+                        width: 52,
+                        height: 52,
+                        decoration: BoxDecoration(
+                          borderRadius: BorderRadius.circular(13),
+                          border: Border.all(
+                            color: scheme.outlineVariant.withValues(
+                              alpha: 0.45,
+                            ),
+                            width: 0.6,
+                          ),
+                          boxShadow: [
+                            BoxShadow(
+                              color: Colors.black.withValues(alpha: 0.14),
+                              blurRadius: 10,
+                              offset: const Offset(0, 4),
+                            ),
+                          ],
+                        ),
+                        child: ClipRRect(
+                          borderRadius: BorderRadius.circular(12.5),
+                          child: CustomPaint(
+                            painter: _LauncherIconArtworkPainter(spec.id),
+                          ),
+                        ),
+                      ),
+                    ),
+                    const SizedBox(height: 8),
+                    Text(
+                      spec.label,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      textAlign: TextAlign.center,
+                      style: Theme.of(context).textTheme.labelMedium?.copyWith(
+                        color: scheme.onSurface,
+                        fontWeight: selected
+                            ? FontWeight.w700
+                            : FontWeight.w600,
+                      ),
+                    ),
+                    const SizedBox(height: 1),
+                    Text(
+                      spec.subtitle,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      textAlign: TextAlign.center,
+                      style: Theme.of(context).textTheme.labelSmall?.copyWith(
+                        color: scheme.onSurfaceVariant,
+                        fontSize: 10,
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+              if (selected)
+                Positioned(
+                  top: 6,
+                  right: 6,
+                  child: Container(
+                    width: 16,
+                    height: 16,
+                    decoration: BoxDecoration(
+                      color: scheme.primary,
+                      shape: BoxShape.circle,
+                    ),
+                    child: Icon(
+                      AppIcons.selected,
+                      size: 11,
+                      color: scheme.onPrimary,
+                    ),
+                  ),
+                ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+/// Paints an exact miniature preview of each Android adaptive launcher icon
+/// inside the 72x72 visible safe viewport (out of the 108x108 adaptive canvas).
+class _LauncherIconArtworkPainter extends CustomPainter {
+  const _LauncherIconArtworkPainter(this.iconId);
+
+  final String iconId;
+
+  static final Path _prismPath = Path()
+    ..moveTo(54.000, 30.440)
+    ..quadraticBezierTo(58.960, 44.080, 73.220, 72.600)
+    ..quadraticBezierTo(60.200, 62.680, 54.000, 62.680)
+    ..quadraticBezierTo(47.800, 62.680, 34.780, 72.600)
+    ..quadraticBezierTo(49.040, 44.080, 54.000, 30.440)
+    ..close();
+
+  static final Rect _arcRect = Rect.fromCenter(
+    center: const Offset(54, 54),
+    width: 28.520 * 2,
+    height: 13.640 * 2,
+  );
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    canvas.save();
+    canvas.scale(size.width / 72.0, size.height / 72.0);
+    canvas.translate(-18.0, -18.0);
+
+    const fullRect = Rect.fromLTWH(0, 0, 108, 108);
+    _paintBackground(canvas, fullRect);
+
+    // Balanced 0.90 adaptive safe-zone scale matching the Android assets.
+    canvas.save();
+    canvas.translate(54, 54);
+    canvas.scale(0.90, 0.90);
+    canvas.translate(-54, -54);
+
+    _paintForeground(canvas);
+
+    canvas.restore();
+    canvas.restore();
+  }
+
+  void _paintBackground(Canvas canvas, Rect rect) {
+    switch (iconId) {
+      case 'mallow':
+        canvas.drawRect(
+          rect,
+          Paint()
+            ..shader = const LinearGradient(
+              begin: Alignment.topLeft,
+              end: Alignment.bottomRight,
+              colors: [
+                Color(0xFFF7C7C0),
+                Color(0xFFE5BFE8),
+                Color(0xFFB6E5DC),
+              ],
+            ).createShader(rect),
+        );
+        void drawBlob(Offset center, double radius, Color color, double alpha) {
+          canvas.drawRect(
+            rect,
+            Paint()
+              ..shader = RadialGradient(
+                center: Alignment(
+                  center.dx * 2 - 1,
+                  center.dy * 2 - 1,
+                ),
+                radius: radius,
+                colors: [
+                  color.withValues(alpha: alpha),
+                  color.withValues(alpha: 0),
+                ],
+              ).createShader(rect),
+          );
+        }
+        drawBlob(const Offset(0.22, 0.22), 0.56, const Color(0xFFFFE6B8), 0.88);
+        drawBlob(const Offset(0.82, 0.24), 0.56, const Color(0xFFD7A7F9), 0.82);
+        drawBlob(const Offset(0.72, 0.86), 0.58, const Color(0xFF9DE4D4), 0.85);
+      case 'gradient_dark':
+        canvas.drawRect(rect, Paint()..color = const Color(0xFF050507));
+      case 'gradient_light':
+        canvas.drawRect(rect, Paint()..color = const Color(0xFFFFFFFF));
+      case 'zenith_dark':
+        canvas.drawRect(rect, Paint()..color = const Color(0xFF000000));
+      case 'zenith_light':
+        canvas.drawRect(rect, Paint()..color = const Color(0xFFFFFFFF));
+      default:
+        canvas.drawRect(
+          rect,
+          Paint()
+            ..shader = const LinearGradient(
+              begin: Alignment.topCenter,
+              end: Alignment.bottomCenter,
+              colors: [Color(0xFFE8F0FE), Color(0xFFF7F8FD)],
+            ).createShader(rect),
+        );
+    }
+  }
+
+  void _drawMarkGeometry(
+    Canvas canvas, {
+    required Paint arcPaint,
+    required Paint prismPaint,
+    required Paint sparkPaint,
+  }) {
+    canvas.save();
+    canvas.translate(54, 54);
+    canvas.rotate(-math.pi / 7);
+    canvas.translate(-54, -54);
+    canvas.drawArc(_arcRect, 0.15, math.pi * 1.48, false, arcPaint);
+    canvas.restore();
+
+    canvas.drawPath(_prismPath, prismPaint);
+    canvas.drawCircle(const Offset(71.36, 38.50), 4.96, sparkPaint);
+  }
+
+  void _drawMarkShadow(
+    Canvas canvas, {
+    required Offset offset,
+    required double blurSigma,
+    required Color color,
+  }) {
+    final filter = MaskFilter.blur(BlurStyle.normal, blurSigma);
+    canvas.save();
+    canvas.translate(offset.dx, offset.dy);
+    _drawMarkGeometry(
+      canvas,
+      arcPaint: Paint()
+        ..color = color
+        ..style = PaintingStyle.stroke
+        ..strokeWidth = 5.27
+        ..strokeCap = StrokeCap.round
+        ..maskFilter = filter,
+      prismPaint: Paint()
+        ..color = color
+        ..maskFilter = filter,
+      sparkPaint: Paint()
+        ..color = color
+        ..maskFilter = filter,
+    );
+    canvas.restore();
+  }
+
+  void _paintForeground(Canvas canvas) {
+    const fgBounds = Rect.fromLTRB(34.78, 30.44, 73.22, 72.60);
+    switch (iconId) {
+      case 'mallow':
+        _drawMarkShadow(
+          canvas,
+          offset: const Offset(0, 2.4),
+          blurSigma: 2.5,
+          color: const Color(0xFF75496F).withValues(alpha: 0.46),
+        );
+        _drawMarkGeometry(
+          canvas,
+          arcPaint: Paint()
+            ..color = const Color(0xFFFFFDF9).withValues(alpha: 0.86)
+            ..style = PaintingStyle.stroke
+            ..strokeWidth = 5.27
+            ..strokeCap = StrokeCap.round,
+          prismPaint: Paint()..color = const Color(0xFFFFFDF9),
+          sparkPaint: Paint()..color = const Color(0xFFFFFFFF),
+        );
+      case 'gradient_dark':
+        _drawMarkShadow(
+          canvas,
+          offset: Offset.zero,
+          blurSigma: 3.0,
+          color: const Color(0xFF7C8BFF).withValues(alpha: 0.52),
+        );
+        final shader = const LinearGradient(
+          begin: Alignment(0.7, -0.8),
+          end: Alignment(-0.7, 0.8),
+          colors: [
+            Color(0xFF539BFF),
+            Color(0xFF7B86FF),
+            Color(0xFFB09EFF),
+          ],
+        ).createShader(fgBounds);
+        _drawMarkGeometry(
+          canvas,
+          arcPaint: Paint()
+            ..shader = shader
+            ..color = Colors.white.withValues(alpha: 0.65)
+            ..style = PaintingStyle.stroke
+            ..strokeWidth = 5.27
+            ..strokeCap = StrokeCap.round,
+          prismPaint: Paint()..shader = shader,
+          sparkPaint: Paint()..color = const Color(0xFF6AA8FF),
+        );
+      case 'gradient_light':
+        _drawMarkShadow(
+          canvas,
+          offset: const Offset(0, 1.8),
+          blurSigma: 1.8,
+          color: const Color(0xFF4A5BE2).withValues(alpha: 0.26),
+        );
+        final shader = const LinearGradient(
+          begin: Alignment(0.7, -0.8),
+          end: Alignment(-0.7, 0.8),
+          colors: [
+            Color(0xFF3F87FF),
+            Color(0xFF6E78FF),
+            Color(0xFFA18CFF),
+          ],
+        ).createShader(fgBounds);
+        _drawMarkGeometry(
+          canvas,
+          arcPaint: Paint()
+            ..shader = shader
+            ..color = Colors.white.withValues(alpha: 0.58)
+            ..style = PaintingStyle.stroke
+            ..strokeWidth = 5.27
+            ..strokeCap = StrokeCap.round,
+          prismPaint: Paint()..shader = shader,
+          sparkPaint: Paint()..color = const Color(0xFF4689FF),
+        );
+      case 'zenith_dark':
+        _drawMarkGeometry(
+          canvas,
+          arcPaint: Paint()
+            ..color = const Color(0xFFFFFFFF).withValues(alpha: 0.58)
+            ..style = PaintingStyle.stroke
+            ..strokeWidth = 5.27
+            ..strokeCap = StrokeCap.round,
+          prismPaint: Paint()..color = const Color(0xFFFFFFFF),
+          sparkPaint: Paint()..color = const Color(0xFFFFFFFF),
+        );
+      case 'zenith_light':
+        _drawMarkGeometry(
+          canvas,
+          arcPaint: Paint()
+            ..color = const Color(0xFF000000).withValues(alpha: 0.52)
+            ..style = PaintingStyle.stroke
+            ..strokeWidth = 5.27
+            ..strokeCap = StrokeCap.round,
+          prismPaint: Paint()..color = const Color(0xFF000000),
+          sparkPaint: Paint()..color = const Color(0xFF000000),
+        );
+      default:
+        final shader = const LinearGradient(
+          begin: Alignment(-0.6, -0.8),
+          end: Alignment(0.6, 0.8),
+          colors: [Color(0xFF3B5EC2), Color(0xFF5368C4)],
+        ).createShader(fgBounds);
+        _drawMarkGeometry(
+          canvas,
+          arcPaint: Paint()
+            ..color = const Color(0xFF4B67B4).withValues(alpha: 0.46)
+            ..style = PaintingStyle.stroke
+            ..strokeWidth = 5.27
+            ..strokeCap = StrokeCap.round,
+          prismPaint: Paint()..shader = shader,
+          sparkPaint: Paint()..color = const Color(0xFF4665C2),
+        );
+    }
+  }
+
+  @override
+  bool shouldRepaint(_LauncherIconArtworkPainter old) => old.iconId != iconId;
 }
 
 class PermissionPage extends ConsumerWidget {
@@ -1997,6 +2621,7 @@ class AboutPage extends ConsumerWidget {
           title: '开源与致谢',
           children: [
             const InfoRow(label: '开源协议', value: 'GNU AGPL-3.0'),
+            const InfoRow(label: 'Linux 用户态运行时', value: 'Appine (AGPL-3.0-or-later)'),
             const InfoRow(label: 'UI 与工作区参考', value: 'DSH Go (AGPL-3.0)'),
             const InfoRow(label: '图标与等宽字体', value: 'Phosphor (MIT) · JetBrains Mono'),
             SettingsTile(

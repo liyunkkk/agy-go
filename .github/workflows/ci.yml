@@ -28,33 +28,7 @@ jobs:
           dart analyze
           dart test
 
-  appine-runner:
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          submodules: true
-      - uses: dtolnay/rust-toolchain@stable
-        with:
-          targets: aarch64-linux-android
-      - name: Verify Appine kernel patch, Host-FUSE bridge, and E2E AArch64 ELF test
-        run: bash runtime/build-appine.sh --host-test
-      - name: Cross-compile libappine_run.so for Android arm64-v8a (API 30)
-        run: |
-          set -euo pipefail
-          bash runtime/build-appine.sh
-          file runtime/out/arm64-v8a/jniLibs/arm64-v8a/libappine_run.so
-          ls -lh runtime/out/arm64-v8a/jniLibs/arm64-v8a/libappine_run.so
-      - name: Upload libappine_run.so build artifact
-        uses: actions/upload-artifact@v4
-        with:
-          name: appine-run-arm64
-          path: runtime/out/arm64-v8a/jniLibs/arm64-v8a/libappine_run.so
-          retention-days: 1
-          if-no-files-found: error
-
   android-test-apk:
-    needs: [appine-runner]
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -116,16 +90,7 @@ jobs:
           flutter pub get
           flutter analyze
           flutter test
-      - name: Stage prebuilt Appine arm64 runner (libappine_run.so)
-        uses: actions/download-artifact@v4
-        with:
-          name: appine-run-arm64
-          path: runtime/out/arm64-v8a/jniLibs/arm64-v8a
-      - name: Ensure libappine_run.so executable bit
-        run: |
-          chmod +x runtime/out/arm64-v8a/jniLibs/arm64-v8a/libappine_run.so
-          ls -lh runtime/out/arm64-v8a/jniLibs/arm64-v8a/libappine_run.so
-      - name: Build Android arm64 standard test APK (Appine Engine + Native + On-Demand Debian 13 & PRoot)
+      - name: Build Android arm64 APK (Droidspaces + Native Bionic)
         env:
           AGY_KEYSTORE_BASE64: ${{ secrets.AGY_KEYSTORE_BASE64 }}
           AGY_KEYSTORE_PASSWORD: ${{ secrets.AGY_KEYSTORE_PASSWORD }}

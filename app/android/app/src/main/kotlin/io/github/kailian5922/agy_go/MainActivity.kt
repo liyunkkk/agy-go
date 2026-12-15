@@ -28,14 +28,78 @@ class MainActivity : FlutterActivity() {
     private var systemPlugin: SystemPlugin? = null
     private var hideStatusBar: Boolean = true
     private var keepScreenOn: Boolean = false
+    private var heldSplashView: View? = null
+    private var flutterUiReady: Boolean = false
+    private val splashSafetyHandler = android.os.Handler(android.os.Looper.getMainLooper())
+    private val splashSafetyRunnable = Runnable { releaseHeldSplash(animate = true) }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        installSeamlessSplashHandoff()
         LaunchStart.onActivityCreate(applicationContext)
         val prefs = getSharedPreferences(UI_PREFS, Context.MODE_PRIVATE)
         hideStatusBar = prefs.getBoolean(KEY_HIDE_STATUS_BAR, true)
         configureEdgeToEdge()
         applyStatusBarVisibility()
+    }
+
+    override fun onFlutterUiDisplayed() {
+        super.onFlutterUiDisplayed()
+        flutterUiReady = true
+        releaseHeldSplash(animate = true)
+    }
+
+    override fun onDestroy() {
+        releaseHeldSplash(animate = false)
+        super.onDestroy()
+    }
+
+    private fun installSeamlessSplashHandoff() {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S) return
+        runCatching {
+            splashScreen.setOnExitAnimationListener { splashView ->
+                if (flutterUiReady) {
+                    fadeOutSplashView(splashView)
+                } else {
+                    heldSplashView = splashView
+                    splashSafetyHandler.removeCallbacks(splashSafetyRunnable)
+                    splashSafetyHandler.postDelayed(splashSafetyRunnable, 1_200L)
+                }
+            }
+        }
+    }
+
+    private fun releaseHeldSplash(animate: Boolean) {
+        splashSafetyHandler.removeCallbacks(splashSafetyRunnable)
+        val view = heldSplashView ?: return
+        heldSplashView = null
+        if (!animate) {
+            runCatching {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S &&
+                    view is android.window.SplashScreenView
+                ) {
+                    view.remove()
+                }
+            }
+            return
+        }
+        fadeOutSplashView(view)
+    }
+
+    private fun fadeOutSplashView(view: View) {
+        view.animate()
+            .alpha(0f)
+            .setDuration(140L)
+            .withEndAction {
+                runCatching {
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S &&
+                        view is android.window.SplashScreenView
+                    ) {
+                        view.remove()
+                    }
+                }
+            }
+            .start()
     }
 
     override fun onResume() {

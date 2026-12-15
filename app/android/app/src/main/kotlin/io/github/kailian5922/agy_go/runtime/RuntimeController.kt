@@ -1615,7 +1615,204 @@ class RuntimeController private constructor(private val context: Context) {
         }
     }
 
+    fun runPluginCommand(
+        rawArgs: List<String>,
+        timeoutSeconds: Long = 120L,
+        callback: (Result<Map<String, Any?>>) -> Unit,
+    ) {
+        val validated = try {
+            validatePluginCommandArgs(rawArgs)
+        } catch (e: IllegalArgumentException) {
+            callback(Result.failure(e))
+            return
+        }
+
+        quotaWorker.execute {
+            val currentAuth: AgyAuthHelper.AuthConfig
+            val targetMode: String
+            val activeDsConfig: DroidspacesRuntime.Config
+            synchronized(lock) {
+                currentAuth = authConfig
+                targetMode = runtimeMode
+                activeDsConfig = droidspacesConfig
+            }
+            val useDroidspaces = targetMode == DroidspacesRuntime.MODE_DROIDSPACES
+            if (!useDroidspaces && (!installer.agyBinary.exists() || !installer.agyBinary.canExecute())) {
+                callback(Result.failure(IllegalStateException("Antigravity CLI 尚未安装")))
+                return@execute
+            }
+
+            var proc: Process? = null
+            var outReader: Thread? = null
+            var errReader: Thread? = null
+            try {
+                installer.ensureDirectories()
+                val mappedArgs = validated.map { arg ->
+                    translatePluginArgForBackend(
+                        arg = arg,
+                        homePath = installer.homeDir.absolutePath,
+                        isLinuxContainer = useDroidspaces,
+                    )
+                }
+                val pluginArgs = listOf("plugin") + mappedArgs
+                val extraEnv = linkedMapOf(
+                    "NO_BROWSER" to "1",
+                    "NO_COLOR" to "1",
+                    "CLICOLOR" to "0",
+                )
+                for ((k, v) in AgyAuthHelper.environmentOverrides(currentAuth)) {
+                    extraEnv[k] = v
+                }
+
+                val cmd = if (useDroidspaces) {
+                    DroidspacesRuntime.buildRunCommand(
+                        config = activeDsConfig,
+                        guestArgs = listOf(activeDsConfig.effectiveAgyPath) + pluginArgs,
+                        guestWorkDir = activeDsConfig.effectiveWorkdir,
+                        guestEnv = extraEnv,
+                    )
+                } else {
+                    listOf(installer.agyBinary.absolutePath) + pluginArgs
+                }
+
+                val pb = ProcessBuilder(cmd).apply {
+                    if (!useDroidspaces) {
+                        directory(installer.workspaceDir)
+                        val env = environment()
+                        env["HOME"] = installer.homeDir.absolutePath
+                        env["TMPDIR"] = installer.tmpDir.absolutePath
+                        env.putAll(extraEnv)
+                    }
+                }
+                val started = pb.start()
+                proc = started
+                runCatching { started.outputStream.close() }
+
+                val stdoutBuf = StringBuffer()
+                val stderrBuf = StringBuffer()
+                outReader = Thread({
+                    try {
+                        BufferedReader(InputStreamReader(started.inputStream, Charsets.UTF_8)).use { r ->
+                            val chunk = CharArray(4096)
+                            while (true) {
+                                val n = r.read(chunk)
+                                if (n < 0) break
+                                if (stdoutBuf.length < 512 * 1024) {
+                                    stdoutBuf.append(chunk, 0, n)
+                                }
+                            }
+                        }
+                    } catch (_: Exception) {}
+                }, "agy-plugin-stdout").apply {
+                    isDaemon = true
+                    start()
+                }
+                errReader = Thread({
+                    try {
+                        BufferedReader(InputStreamReader(started.errorStream, Charsets.UTF_8)).use { r ->
+                            val chunk = CharArray(2048)
+                            while (true) {
+                                val n = r.read(chunk)
+                                if (n < 0) break
+                                if (stderrBuf.length < 128 * 1024) {
+                                    stderrBuf.append(chunk, 0, n)
+                                }
+                            }
+                        }
+                    } catch (_: Exception) {}
+                }, "agy-plugin-stderr").apply {
+                    isDaemon = true
+                    start()
+                }
+
+                val effectiveTimeout = timeoutSeconds.coerceIn(10L, 240L)
+                val finished = started.waitFor(effectiveTimeout, TimeUnit.SECONDS)
+                if (!finished) {
+                    started.destroyForcibly()
+                    runCatching { started.inputStream.close() }
+                    runCatching { started.errorStream.close() }
+                    outReader.join(1000)
+                    errReader.join(1000)
+                    callback(Result.failure(IllegalStateException("插件命令执行超时（${effectiveTimeout} 秒）")))
+                    return@execute
+                }
+                outReader.join(2000)
+                errReader.join(2000)
+                if (outReader.isAlive) runCatching { started.inputStream.close() }
+                if (errReader.isAlive) runCatching { started.errorStream.close() }
+
+                val code = started.exitValue()
+                callback(
+                    Result.success(
+                        mapOf(
+                            "exitCode" to code,
+                            "backend" to targetMode,
+                            "stdout" to AgyAuthHelper.redactLine(stdoutBuf.toString(), currentAuth.apiKey),
+                            "stderr" to AgyAuthHelper.redactLine(stderrBuf.toString(), currentAuth.apiKey),
+                        ),
+                    ),
+                )
+            } catch (e: Throwable) {
+                runCatching { proc?.destroyForcibly() }
+                callback(Result.failure(e))
+            } finally {
+                runCatching { outReader?.join(200) }
+                runCatching { errReader?.join(200) }
+            }
+        }
+    }
+
     companion object {
+        private val ALLOWED_PLUGIN_SUBCOMMANDS = setOf(
+            "list",
+            "install",
+            "uninstall",
+            "enable",
+            "disable",
+            "validate",
+            "import",
+        )
+
+        internal fun validatePluginCommandArgs(rawArgs: List<String>): List<String> {
+            require(rawArgs.isNotEmpty()) { "缺少 agy plugin 子命令" }
+            require(rawArgs.size <= 8) { "插件命令参数过多" }
+            val cleaned = rawArgs.map { it.trim() }
+            val sub = cleaned.first().lowercase(java.util.Locale.ROOT)
+            require(sub in ALLOWED_PLUGIN_SUBCOMMANDS) {
+                "不支持的插件子命令：$sub"
+            }
+            for (arg in cleaned) {
+                require(arg.isNotEmpty()) { "插件命令包含空参数" }
+                require(arg.length <= 512) { "插件命令参数过长" }
+                require('\u0000' !in arg && '\n' !in arg && '\r' !in arg) {
+                    "插件命令参数包含非法控制字符"
+                }
+            }
+            return listOf(sub) + cleaned.drop(1)
+        }
+
+        internal fun translatePluginArgForBackend(
+            arg: String,
+            homePath: String,
+            isLinuxContainer: Boolean,
+        ): String {
+            val trimmedHome = homePath.trimEnd('/')
+            if (arg == "~") {
+                return if (isLinuxContainer) "/root" else trimmedHome
+            }
+            if (arg.startsWith("~/")) {
+                val suffix = arg.removePrefix("~/")
+                return if (isLinuxContainer) "/root/$suffix" else "$trimmedHome/$suffix"
+            }
+            if (isLinuxContainer && trimmedHome.isNotEmpty()) {
+                if (arg == trimmedHome) return "/root"
+                if (arg.startsWith("$trimmedHome/")) {
+                    return "/root/${arg.removePrefix("$trimmedHome/")}"
+                }
+            }
+            return arg
+        }
+
         private const val MAX_LOG_LINES = 400
         private const val MAX_RC_LOG_LINES = 60
         private const val RC_LOG_STATUS_THROTTLE_MS = 400L

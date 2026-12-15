@@ -182,6 +182,10 @@ class _TerminalScreenState extends ConsumerState<TerminalScreen> {
           }),
         );
         _terminal.onOutput = (data) => _handleNonPtyOutput(proc, data);
+        final initCmd = widget.initialCommand?.trim();
+        if (initCmd != null && initCmd.isNotEmpty) {
+          _handleNonPtyOutput(proc, '$initCmd\n');
+        }
         return;
       } catch (e) {
         if (!mounted || gen != _attachGen) return;
@@ -290,6 +294,10 @@ class _TerminalScreenState extends ConsumerState<TerminalScreen> {
           }),
         );
         _terminal.onOutput = (data) => _handleNonPtyOutput(proc, data);
+        final initCmd = widget.initialCommand?.trim();
+        if (initCmd != null && initCmd.isNotEmpty) {
+          _handleNonPtyOutput(proc, '$initCmd\n');
+        }
         return;
       } catch (e) {
         if (!mounted || gen != _attachGen) return;
