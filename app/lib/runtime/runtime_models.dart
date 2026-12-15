@@ -182,6 +182,41 @@ class DroidspacesProbeResult {
   final String? error;
 }
 
+class SafMountInfo {
+  const SafMountInfo({
+    required this.id,
+    required this.treeUri,
+    required this.displayName,
+    required this.authority,
+    required this.guestPath,
+    this.readOnly = false,
+    this.createdAtMs = 0,
+  });
+
+  factory SafMountInfo.fromMap(Map<Object?, Object?> raw) {
+    final id = raw['id'] as String? ?? '';
+    return SafMountInfo(
+      id: id,
+      treeUri: raw['treeUri'] as String? ?? '',
+      displayName: (raw['displayName'] as String?)?.trim().isNotEmpty == true
+          ? (raw['displayName'] as String).trim()
+          : id,
+      authority: raw['authority'] as String? ?? '',
+      guestPath: raw['guestPath'] as String? ?? '/mnt/saf/$id',
+      readOnly: raw['readOnly'] == true,
+      createdAtMs: (raw['createdAtMs'] as num?)?.toInt() ?? 0,
+    );
+  }
+
+  final String id;
+  final String treeUri;
+  final String displayName;
+  final String authority;
+  final String guestPath;
+  final bool readOnly;
+  final int createdAtMs;
+}
+
 class RuntimeStatus {
   const RuntimeStatus({
     required this.phase,
@@ -319,7 +354,10 @@ class RuntimeStatus {
           raw['phoneStoragePath'] as String? ?? '/storage/emulated/0',
       safBridgePort: (raw['safBridgePort'] as num?)?.toInt(),
       safBridgeToken: raw['safBridgeToken'] as String?,
-      safMounts: safMounts,
+      safMounts: [
+        for (final entry in (raw['safMounts'] as List<Object?>? ?? const []))
+          if (entry is Map<Object?, Object?>) SafMountInfo.fromMap(entry),
+      ],
       port: (raw['port'] as num?)?.toInt(),
       token: raw['token'] as String?,
       error: raw['error'] as String?,

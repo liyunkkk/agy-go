@@ -333,24 +333,6 @@ class SystemToolsController extends Notifier<SystemToolsState> {
     });
   }
 
-  Future<String?> shareLocalFile(
-    String path, {
-    String? mimeType,
-    String title = '分享文件',
-  }) async {
-    return _channel.invokeMethod<String>('shareLocalFile', {
-      'path': path,
-      if (mimeType != null && mimeType.isNotEmpty) 'mimeType': mimeType,
-      'title': title,
-    });
-  }
-
-  Future<String?> saveFileToDownloads(String path, {String? filename}) async {
-    return _channel.invokeMethod<String>('saveFileToDownloads', {
-      'path': path,
-      if (filename != null && filename.isNotEmpty) 'filename': filename,
-    });
-  }
 
   Future<String?> installLocalApk(String path) async {
     return _channel.invokeMethod<String>('installLocalApk', {

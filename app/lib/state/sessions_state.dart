@@ -67,6 +67,16 @@ String? deriveChineseAutoTitle(String rawPrompt, {int maxChars = 18}) {
   return truncated.isEmpty ? chosen.substring(0, maxChars) : '$truncated…';
 }
 
+String deriveAutoSessionTitle(String prompt, {int maxChars = 28}) {
+  final line = prompt
+      .replaceAll(RegExp(r'\s+'), ' ')
+      .trim()
+      .replaceFirst(RegExp(r'^[#>*\-\s]+'), '');
+  if (line.isEmpty) return '新对话';
+  if (line.length <= maxChars) return line;
+  return '${line.substring(0, maxChars - 1)}…';
+}
+
 class SessionsState {
   const SessionsState({
     this.sessions = const [],

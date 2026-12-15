@@ -24,8 +24,25 @@ enum _TerminalMode { local, ssh }
 /// Embedded interactive terminal using xterm:
 /// - Supports switching between Local Android Shell (with `agy` `binDir` on `PATH`) and SSH PTY
 /// - Mobile terminal shortcut toolbar (`Esc`, `Tab`, `Ctrl+C`, arrows, `|`, `/`, `~`, `粘贴`)
+/// Applies sticky `Ctrl` / `Alt` modifiers to a single terminal character.
+String applyTerminalModifiers(String input, {bool ctrl = false, bool alt = false}) {
+  var out = input;
+  if (ctrl && out.length == 1) {
+    final code = out.toUpperCase().codeUnitAt(0);
+    if (code >= 64 && code <= 95) {
+      out = String.fromCharCode(code - 64);
+    }
+  }
+  if (alt) {
+    out = '\x1b$out';
+  }
+  return out;
+}
+
 class TerminalScreen extends ConsumerStatefulWidget {
-  const TerminalScreen({super.key});
+  const TerminalScreen({super.key, this.initialCommand});
+
+  final String? initialCommand;
 
   @override
   ConsumerState<TerminalScreen> createState() => _TerminalScreenState();

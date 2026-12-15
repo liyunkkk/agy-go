@@ -187,20 +187,10 @@ class _AgyGoAppState extends ConsumerState<AgyGoApp>
   void initState() {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
-    // Sync keep-alive synchronously on provider changes so finishing a turn while the
-    // screen is off (no Flutter Vsync frames) still releases CPU & kernel wake locks
-    // immediately instead of waiting until screen-on.
-    _keepAliveSub = ref.listenManual<bool>(
-      _backgroundKeepAliveNeededProvider,
-      (prev, next) => _syncBackgroundKeepAlive(next),
-      fireImmediately: true,
-    );
   }
 
   @override
   void dispose() {
-    _keepAliveSub?.close();
-    _keepAliveSub = null;
     if (_keepScreenOn == true) {
       unawaited(
         _systemChannel
