@@ -235,41 +235,48 @@ class ChatList extends ConsumerWidget {
     return ListView.builder(
       controller: scrollController,
       physics: AppMotion.scrollPhysics(context),
+      cacheExtent: 1200.0,
       padding: EdgeInsets.fromLTRB(16, topPad, 16, bottomInset + 24),
       itemCount: items.length,
       itemBuilder: (context, index) {
         final item = items[index];
         final isHighlighted = highlightedItemId == item.id;
         final scheme = Theme.of(context).colorScheme;
-        return Center(
+        final child = switch (item) {
+          UserTranscriptItem() => _UserBubble(
+            item: item,
+            onQuote: (t) => ref.read(chatProvider.notifier).setQuote(t),
+            onEdit: onEditDraft,
+          ),
+          AssistantTranscriptItem() => _AssistantTurnView(
+            item: item,
+            onQuote: (t) => ref.read(chatProvider.notifier).setQuote(t),
+            onFillDraft: onEditDraft,
+          ),
+        };
+        return RepaintBoundary(
           key: itemKeyFor?.call(item.id) ?? ValueKey(item.id),
-          child: ConstrainedBox(
-            constraints: const BoxConstraints(maxWidth: AppSpace.readingWidth),
-            child: AnimatedContainer(
-              duration: AppMotion.of(context, AppMotion.standard),
-              margin: const EdgeInsets.only(bottom: 18),
-              padding: isHighlighted ? const EdgeInsets.all(6) : EdgeInsets.zero,
-              decoration: isHighlighted
-                  ? BoxDecoration(
-                      color: scheme.primary.withValues(alpha: 0.08),
-                      borderRadius: BorderRadius.circular(16),
-                      border: Border.all(
-                        color: scheme.primary.withValues(alpha: 0.35),
+          child: Center(
+            child: ConstrainedBox(
+              constraints: const BoxConstraints(maxWidth: AppSpace.readingWidth),
+              child: isHighlighted
+                  ? AnimatedContainer(
+                      duration: AppMotion.of(context, AppMotion.standard),
+                      margin: const EdgeInsets.only(bottom: 18),
+                      padding: const EdgeInsets.all(6),
+                      decoration: BoxDecoration(
+                        color: scheme.primary.withValues(alpha: 0.08),
+                        borderRadius: BorderRadius.circular(16),
+                        border: Border.all(
+                          color: scheme.primary.withValues(alpha: 0.35),
+                        ),
                       ),
+                      child: child,
                     )
-                  : null,
-              child: switch (item) {
-                UserTranscriptItem() => _UserBubble(
-                  item: item,
-                  onQuote: (t) => ref.read(chatProvider.notifier).setQuote(t),
-                  onEdit: onEditDraft,
-                ),
-                AssistantTranscriptItem() => _AssistantTurnView(
-                  item: item,
-                  onQuote: (t) => ref.read(chatProvider.notifier).setQuote(t),
-                  onFillDraft: onEditDraft,
-                ),
-              },
+                  : Padding(
+                      padding: const EdgeInsets.only(bottom: 18),
+                      child: child,
+                    ),
             ),
           ),
         );
@@ -866,10 +873,51 @@ class _AssistantTurnViewState extends ConsumerState<_AssistantTurnView> {
   bool? _processOpen;
   bool _showExactTime = false;
   final Set<String> _expandedThoughts = {};
+  late AssistantTranscriptItem _renderedItem = widget.item;
+  AssistantTranscriptItem? _pendingItem;
+  Timer? _streamThrottleTimer;
+
+  @override
+  void didUpdateWidget(covariant _AssistantTurnView oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    final next = widget.item;
+    final canCoalesce =
+        next.id == _renderedItem.id &&
+        next.isStreaming &&
+        _renderedItem.isStreaming &&
+        next.toolCalls.length == _renderedItem.toolCalls.length &&
+        next.timeline.length == _renderedItem.timeline.length;
+    if (!canCoalesce) {
+      _streamThrottleTimer?.cancel();
+      _streamThrottleTimer = null;
+      _pendingItem = null;
+      _renderedItem = next;
+      return;
+    }
+    if (_streamThrottleTimer != null) {
+      _pendingItem = next;
+      return;
+    }
+    _renderedItem = next;
+    _streamThrottleTimer = Timer(const Duration(milliseconds: 64), () {
+      _streamThrottleTimer = null;
+      final pending = _pendingItem;
+      _pendingItem = null;
+      if (pending != null && mounted) {
+        setState(() => _renderedItem = pending);
+      }
+    });
+  }
+
+  @override
+  void dispose() {
+    _streamThrottleTimer?.cancel();
+    super.dispose();
+  }
 
   @override
   Widget build(BuildContext context) {
-    final item = widget.item;
+    final item = _renderedItem;
     final theme = Theme.of(context);
     final dsh = DshColors.of(context);
     final scheme = theme.colorScheme;
@@ -1063,38 +1111,42 @@ class _AssistantTurnViewState extends ConsumerState<_AssistantTurnView> {
                     ToolTimelineEntry(:final toolCallId) => () {
                       final tc = item.toolCallById(toolCallId);
                       if (tc == null) return const SizedBox.shrink();
-                      return ToolCallCard(
+                      return RepaintBoundary(
                         key: ValueKey('tc_${tc.toolCallId}'),
-                        toolCall: tc,
-                        workspaceCwd: workspaceCwd,
-                        showLiveDiffPreview: livePreviewToolIds.contains(
-                          tc.toolCallId,
+                        child: ToolCallCard(
+                          toolCall: tc,
+                          workspaceCwd: workspaceCwd,
+                          showLiveDiffPreview: livePreviewToolIds.contains(
+                            tc.toolCallId,
+                          ),
+                          activeVirtualDisplays: activeVirtualDisplays,
+                          onOpenVirtualDisplay: handleOpenVirtualDisplay,
+                          onOpenTarget: handleOpenTarget,
                         ),
-                        activeVirtualDisplays: activeVirtualDisplays,
-                        onOpenVirtualDisplay: handleOpenVirtualDisplay,
-                        onOpenTarget: handleOpenTarget,
                       );
                     }(),
-                    MessageTimelineEntry(:final id, :final text) => Padding(
+                    MessageTimelineEntry(:final id, :final text) => RepaintBoundary(
                       key: ValueKey(id),
-                      padding: const EdgeInsets.symmetric(vertical: 6),
-                      child: SelectionArea(
-                        child: GptMarkdown(
-                          text,
-                          style: AppType.chatBody(
-                            context,
-                            scale: scale * 0.94,
-                            color: scheme.onSurfaceVariant,
+                      child: Padding(
+                        padding: const EdgeInsets.symmetric(vertical: 6),
+                        child: SelectionArea(
+                          child: GptMarkdown(
+                            text,
+                            style: AppType.chatBody(
+                              context,
+                              scale: scale * 0.94,
+                              color: scheme.onSurfaceVariant,
+                            ),
+                            onLinkTap: (url, title) =>
+                                handleOpenTarget(url, title: title),
+                            imageBuilder: (ctx, imageUrl, w, h) =>
+                                ChatMarkdownImage(
+                                  imageUrl: imageUrl,
+                                  width: w,
+                                  height: h,
+                                  workspaceCwd: workspaceCwd,
+                                ),
                           ),
-                          onLinkTap: (url, title) =>
-                              handleOpenTarget(url, title: title),
-                          imageBuilder: (ctx, imageUrl, w, h) =>
-                              ChatMarkdownImage(
-                                imageUrl: imageUrl,
-                                width: w,
-                                height: h,
-                                workspaceCwd: workspaceCwd,
-                              ),
                         ),
                       ),
                     ),
@@ -1117,31 +1169,32 @@ class _AssistantTurnViewState extends ConsumerState<_AssistantTurnView> {
           SubagentLineageCard(nodes: subNodes),
           const SizedBox(height: 8),
         ],
-        if (extractDeliveredFiles(item.toolCalls) case final delivered
-            when delivered.isNotEmpty) ...[
+        if (deliveredFiles.isNotEmpty) ...[
           DeliveredFilesCard(
-            files: delivered,
+            files: deliveredFiles,
             onPreviewFile: (path, {title}) =>
                 handleOpenTarget(path, title: title),
           ),
           const SizedBox(height: 8),
         ],
         if (finalReplyText.isNotEmpty) ...[
-          AssistantRichContent(
-            markdown: finalReplyText,
-            style: AppType.chatBody(
-              context,
-              scale: scale,
-              color: scheme.onSurface,
+          RepaintBoundary(
+            child: AssistantRichContent(
+              markdown: finalReplyText,
+              style: AppType.chatBody(
+                context,
+                scale: scale,
+                color: scheme.onSurface,
+              ),
+              onLinkTap: (url, title) => handleOpenTarget(url, title: title),
+              imageBuilder: (ctx, imageUrl, w, h) => ChatMarkdownImage(
+                imageUrl: imageUrl,
+                width: w,
+                height: h,
+                workspaceCwd: workspaceCwd,
+              ),
+              onFillDraft: widget.onFillDraft,
             ),
-            onLinkTap: (url, title) => handleOpenTarget(url, title: title),
-            imageBuilder: (ctx, imageUrl, w, h) => ChatMarkdownImage(
-              imageUrl: imageUrl,
-              width: w,
-              height: h,
-              workspaceCwd: workspaceCwd,
-            ),
-            onFillDraft: widget.onFillDraft,
           ),
           if (item.isStreaming) ...[
             const Padding(

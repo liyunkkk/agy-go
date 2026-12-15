@@ -1410,12 +1410,16 @@ class _PlusPanelBody extends ConsumerWidget {
   Widget build(BuildContext context, WidgetRef ref) {
     final selectedWs = ref.watch(selectedWorkspaceProvider);
     final settings = ref.watch(settingsProvider);
-    final chat = ref.watch(chatProvider);
+    final chatModes = ref.watch(
+      chatProvider.select(
+        (c) => (mode: c.sessionAgentMode, perm: c.sessionToolPermission),
+      ),
+    );
     final phoneOn = ref.watch(phoneControlProvider.select((p) => p.enabled));
     final dsh = DshColors.of(context);
 
-    final activeMode = chat.sessionAgentMode ?? settings.agentMode;
-    final activePerm = chat.sessionToolPermission ?? settings.toolPermission;
+    final activeMode = chatModes.mode ?? settings.agentMode;
+    final activePerm = chatModes.perm ?? settings.toolPermission;
     final planOn = activeMode == AgyAgentMode.plan;
     final modeSummary = planOn
         ? '计划模式 · ${activePerm.label}'
