@@ -1439,6 +1439,8 @@ class SystemPlugin(
                 data.data?.let { out.add(it) }
             }
             return out.toList()
+        }
+
         internal val LAUNCHER_ALIASES = linkedMapOf(
             "default" to ".LauncherDefault",
             "mallow" to ".LauncherPet",

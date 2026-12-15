@@ -121,7 +121,6 @@ class MainActivity : FlutterActivity() {
 
     @Suppress("DEPRECATION")
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: android.content.Intent?) {
-        if (runtimePlugin?.onActivityResult(requestCode, resultCode, data) == true) {
             return
         }
         if (systemPlugin?.onActivityResult(requestCode, resultCode, data) == true) {

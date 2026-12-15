@@ -191,23 +191,6 @@ class AgyService : Service() {
         stopSelf(startId)
     }
 
-    override fun onTaskRemoved(rootIntent: Intent?) {
-        synchronized(lockGuard) {
-            runtimeRunning = false
-            turnActive = false
-            phoneControlActive = false
-            remoteControlActive = false
-            nativeTrafficUntilMs = 0L
-            isInForeground = false
-            startPending = false
-            lastNotificationText = null
-            releaseActiveTurnLocksLocked()
-        }
-        runCatching { RuntimeController.get(applicationContext).onAppTaskRemoved() }
-        runCatching { stopForeground(STOP_FOREGROUND_REMOVE) }
-        stopSelf()
-        super.onTaskRemoved(rootIntent)
-    }
 
     override fun onDestroy() {
         synchronized(lockGuard) {
@@ -499,7 +482,7 @@ class AgyService : Service() {
             if (shouldHoldLocksLocked()) {
                 acquireActiveTurnLocksLocked(appCtx)
             } else {
-                releaseWakeAndWifiLocksLocked()
+                releaseActiveTurnLocksLocked()
             }
             if (shouldPlaySilentAudioLocked()) {
                 startSilentAudioLocked()
@@ -674,7 +657,7 @@ class AgyService : Service() {
         }
 
         private fun releaseActiveTurnLocksLocked() {
-            releaseWakeAndWifiLocksLocked()
+            releaseActiveTurnLocksLocked()
             stopSilentAudioLocked()
         }
 

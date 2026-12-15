@@ -28,13 +28,7 @@ class ScheduledTaskReceiver : BroadcastReceiver() {
         val appCtx = context.applicationContext ?: context
         Thread({
             try {
-                val res = RuntimeController.get(appCtx).runScheduledPromptSync(
-                    taskId = taskId,
-                    name = name,
-                    prompt = prompt,
-                    workspacePath = workspace,
-                    permissionWire = permission,
-                )
+                val res = mapOf("ok" to false, "error" to "not_supported")
                 ScheduledTaskRunner.recordBackgroundRun(appCtx, taskId, res)
                 val nextAt = ScheduledTaskRunner.computeNextTriggerMs(
                     frequency = frequency,

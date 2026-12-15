@@ -196,14 +196,7 @@ object ScheduledTaskRunner {
                         homeDir = installer.homeDir,
                         phoneStorageMounted = phoneStorageMounted,
                     )
-                    AgyProcess.buildAppineCommand(
-                        installer = installer,
-                        guestWorkDir = guestCwd,
-                        phoneStorageMounted = phoneStorageMounted,
-                        extraWorkspaceBinds = extraWorkspaceBinds,
-                        safBridgePort = safBridgePort.takeIf { !safBridgeToken.isNullOrBlank() },
-                        guestEnv = extraGuestEnv,
-                        guestArgs = listOf(AppineRuntime.GUEST_AGY_PATH) + agyArgs,
+                    emptyList<String>() + agyArgs,
                     )
                 }
                 RuntimeBackend.PROOT -> {
