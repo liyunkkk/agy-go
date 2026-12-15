@@ -289,7 +289,6 @@ class RuntimeStatus {
     final preferProot = raw['preferProot'] == true;
     final execMode = raw['executionMode'] as String? ??
         (preferProot ? 'proot' : 'appine');
-    final prefBackend = raw['preferredBackend'] as String? ?? execMode;
     final rcLogsRaw = raw['remoteControlLogs'];
     final rcLogs = rcLogsRaw is List
         ? rcLogsRaw.whereType<String>().toList()
