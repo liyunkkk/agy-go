@@ -235,7 +235,7 @@ class ChatList extends ConsumerWidget {
     return ListView.builder(
       controller: scrollController,
       physics: AppMotion.scrollPhysics(context),
-      cacheExtent: 1200.0,
+      scrollCacheExtent: const ScrollCacheExtent.pixels(1200.0),
       padding: EdgeInsets.fromLTRB(16, topPad, 16, bottomInset + 24),
       itemCount: items.length,
       itemBuilder: (context, index) {
