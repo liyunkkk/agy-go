@@ -204,7 +204,7 @@ class LocalRuntimeController extends Notifier<LocalRuntimeState> {
     final syncedStatus = state.status;
     if (settings.autoStartLocalEngine &&
         (settings.runtimeModeChosen ||
-            (!syncedStatus.nativeSupported && !syncedStatus.prootSupported)) &&
+            !syncedStatus.isAnyLocalBackendSupported) &&
         syncedStatus.phase == RuntimePhase.installed) {
       _autoStartTried = true;
       await start();
@@ -263,6 +263,42 @@ class LocalRuntimeController extends Notifier<LocalRuntimeState> {
   Future<bool> openAllFilesAccess() =>
       ref.read(runtimeChannelProvider).openAllFilesAccess();
 
+  Future<SafMountInfo?> pickSafDirectory() async {
+    final channel = ref.read(runtimeChannelProvider);
+    final mount = await channel.pickSafDirectory();
+    final status = await channel.getStatus();
+    if (ref.mounted) {
+      state = state.copyWith(status: status);
+    }
+    return mount;
+  }
+
+  Future<bool> removeSafMount(String id) async {
+    final channel = ref.read(runtimeChannelProvider);
+    final removed = await channel.removeSafMount(id);
+    final status = await channel.getStatus();
+    if (ref.mounted) {
+      state = state.copyWith(status: status);
+    }
+    return removed;
+  }
+
+  Future<({int port, String token})?> ensureSafBridge() async {
+    final cur = state.status;
+    if (cur.safBridgePort != null &&
+        cur.safBridgePort! > 0 &&
+        (cur.safBridgeToken?.isNotEmpty ?? false)) {
+      return (port: cur.safBridgePort!, token: cur.safBridgeToken!);
+    }
+    final channel = ref.read(runtimeChannelProvider);
+    final bridge = await channel.ensureSafBridge();
+    final status = await channel.getStatus();
+    if (ref.mounted) {
+      state = state.copyWith(status: status);
+    }
+    return bridge;
+  }
+
   Future<void> setPhoneStorage(bool enabled) async {
     await ref.read(settingsProvider.notifier).setPhoneStorage(enabled);
     final channel = ref.read(runtimeChannelProvider);
@@ -285,7 +321,7 @@ class LocalRuntimeController extends Notifier<LocalRuntimeState> {
     await ref.read(runtimeChannelProvider).install(mode: target.wireValue);
   }
 
-  /// Switches between Native Android Bionic and PRoot Ubuntu Linux modes,
+  /// Switches between Appine Debian 13, Native Android Bionic, and PRoot Ubuntu Linux modes,
   /// persisting the preference, refreshing engine status, and optionally
   /// installing or restarting the engine immediately.
   Future<void> switchRuntimeMode(

@@ -66,14 +66,15 @@ android {
 
     packaging {
         jniLibs {
-            // Required so optional libproot.so / libtalloc.so extract to nativeLibraryDir.
+            // Required so optional libproot.so / libtalloc.so / libappine_run.so extract to nativeLibraryDir.
             useLegacyPackaging = true
-            // PRoot's custom static ELF loader uses minimal headers that NDK llvm-strip can reject.
+            // Preserve custom static/standalone binaries without NDK llvm-strip rejecting them.
             keepDebugSymbols += setOf(
                 "**/libproot.so",
                 "**/libproot-loader.so",
                 "**/libtalloc.so",
                 "**/libandroid-shmem.so",
+                "**/libappine_run.so",
             )
         }
     }

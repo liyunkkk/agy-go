@@ -1,0 +1,460 @@
+diff --git a/core/kernel/src/host_bridge.rs b/core/kernel/src/host_bridge.rs
+new file mode 100644
+index 0000000..9da29bf
+--- /dev/null
++++ b/core/kernel/src/host_bridge.rs
+@@ -0,0 +1,206 @@
++//! Minimal host-side bridge for streaming file imports and host-served FUSE bind mounts.
++//!
++//! Kept in a standalone module to minimize merge conflicts when upgrading upstream Appine.
++
++use std::path::Path;
++
++use crate::cred::Cred;
++use crate::errno::Errno;
++use crate::kernel::wake;
++use crate::machine::Machine;
++use crate::vfs::store::{ROOT, Store, mode};
++use crate::vfs::{Node, fuse, ms};
++
++/// Ensures `path` and every missing parent directory exist as directories in `store`
++/// (created with mode `0755`, owned by root).
++fn ensure_store_dir(store: &Store, path: &[u8]) -> Result<(), Errno> {
++    crate::vfs::validate_host_path(path)?;
++    let mut dir = ROOT;
++    for comp in crate::vfs::split(path) {
++        dir = match store.lookup(dir, &comp)? {
++            Some(ino) if store.kind(ino)? == mode::S_IFDIR => ino,
++            Some(_) => return Err(Errno::ENOTDIR),
++            None => store.mkdir(dir, &comp, 0o755, 0, 0)?,
++        };
++    }
++    Ok(())
++}
++
++/// Streams host file `host_path` into the inode store at `guest_path`, creating any missing
++/// parent directories (`0755`, owned by root). Returns the number of bytes written.
++///
++/// Unlike [`crate::write_file`], this copies in chunks so large binaries (such as a 260 MB CLI)
++/// do not spike host RAM during installation.
++pub fn import_host_file(
++    store: &Path,
++    host_path: &Path,
++    guest_path: &str,
++    perm: u32,
++    overwrite: bool,
++    uid: u32,
++    gid: u32,
++) -> Result<u64, Errno> {
++    crate::bug::host_call("import_host_file", || {
++        let store = Store::open_short(store)?;
++        let res = import_host_file_in(&store, host_path, guest_path.as_bytes(), perm, overwrite, uid, gid);
++        let commit = store.commit();
++        match (res, commit) {
++            (Ok(written), Ok(())) => Ok(written),
++            (Err(e), _) => Err(e),
++            (Ok(_), Err(e)) => Err(e),
++        }
++    })
++    .unwrap_or(Err(Errno::EIO))
++}
++
++fn import_host_file_in(
++    store: &Store,
++    host_path: &Path,
++    guest_path: &[u8],
++    perm: u32,
++    overwrite: bool,
++    uid: u32,
++    gid: u32,
++) -> Result<u64, Errno> {
++    crate::vfs::validate_host_path(guest_path)?;
++    let comps: Vec<Vec<u8>> = crate::vfs::split(guest_path).collect();
++    let (name, dirs) = comps.split_last().ok_or(Errno::EINVAL)?;
++    let mut src = std::fs::File::open(host_path)
++        .map_err(|e| Errno(e.raw_os_error().unwrap_or(Errno::EIO.0)))?;
++    let mut dir = ROOT;
++    for c in dirs {
++        dir = match store.lookup(dir, c)? {
++            Some(ino) if store.kind(ino)? == mode::S_IFDIR => ino,
++            Some(_) => return Err(Errno::ENOTDIR),
++            None => store.mkdir(dir, c, 0o755, 0, 0)?,
++        };
++    }
++    let clean_perm = perm & 0o7777;
++    let (ino, mut dst) = match store.lookup(dir, name)? {
++        Some(_) if !overwrite => return Ok(0),
++        Some(ino) if store.kind(ino)? == mode::S_IFREG => {
++            store.truncate(ino, 0)?;
++            store.set_owner_mode(ino, clean_perm, uid, gid)?;
++            (ino, store.open_object(ino, true)?)
++        }
++        Some(_) => return Err(Errno::EEXIST),
++        None => store.create_file(dir, name, clean_perm, uid, gid)?,
++    };
++    let written = std::io::copy(&mut src, &mut dst)
++        .map_err(|e| Errno(e.raw_os_error().unwrap_or(Errno::EIO.0)))?;
++    store.object_modified(ino);
++    store.cache_object_stat(ino, &dst)?;
++    Ok(written)
++}
++
++impl Machine {
++    /// Mounts one host-served FUSE instance onto all `guest_paths` (creating missing mountpoint
++    /// directories in the inode store) and queues `FUSE_INIT`.
++    ///
++    /// Mounting multiple guest paths onto the same FUSE `dev` (for example `/root` and the
++    /// Android app's home path) shares a single inode table and host daemon thread.
++    pub fn mount_host_fuse(&self, guest_paths: &[&[u8]], max_read: u32) -> Result<u64, Errno> {
++        if guest_paths.is_empty() {
++            return Err(Errno::EINVAL);
++        }
++        crate::bug::host_call("Machine::mount_host_fuse", || {
++            let k = self.shared.lock();
++            let vfs = k.vfs.as_ref().ok_or(Errno::ENOENT)?;
++            let offline = crate::pseudo::Offline::Boot;
++            let root_cred = Cred::root();
++            for &path in guest_paths {
++                ensure_store_dir(vfs.store(), path)?;
++            }
++            vfs.store().commit()?;
++            let mut locations = Vec::with_capacity(guest_paths.len());
++            for &path in guest_paths {
++                let (node, at) = vfs.walk(&offline, &root_cred, &Node::ROOT, &Node::ROOT, path, true)?;
++                if !vfs.is_dir(&offline, &node)? {
++                    return Err(Errno::ENOTDIR);
++                }
++                let top = vfs.mounted(node.clone());
++                let at = at.filter(|_| top == node);
++                locations.push((top, at));
++            }
++            let opts = fuse::Options {
++                fd: None,
++                rootmode: Some(mode::S_IFDIR | 0o755),
++                user_id: Some(0),
++                group_id: Some(0),
++                default_permissions: false,
++                allow_other: true,
++                max_read,
++                subtype: Some(b"agyhost".to_vec()),
++            };
++            let pid_ns = k.pid_ns_of(crate::kernel::INIT);
++            let mut loc_iter = locations.into_iter();
++            let first = loc_iter.next().ok_or(Errno::EINVAL)?;
++            let (_first_mnt, conn) = vfs.new_fuse(
++                first,
++                ms::RELATIME,
++                b"agyhost".to_vec(),
++                |dev| fuse::Conn::new(dev, opts, &root_cred, pid_ns),
++            );
++            let dev = conn.borrow().dev;
++            conn.borrow_mut().attach_host_dev();
++            for extra in loc_iter {
++                vfs.add_fuse_mount(extra, ms::RELATIME, b"agyhost".to_vec(), dev)?;
++            }
++            fuse::send_init(&conn);
++            self.shared.fast_changed();
++            Ok(dev)
++        })
++        .unwrap_or(Err(Errno::EIO))
++    }
++
++    /// Blocking read of the next FUSE request message for host-mounted FUSE instance `dev`.
++    /// Returns `Err(Errno::ENODEV)` once aborted or shutting down.
++    pub fn fuse_read(&self, dev: u64, max_len: usize) -> Result<Vec<u8>, Errno> {
++        self.wait_deadline(
++            wake::FILE,
++            None,
++            |k| {
++                let vfs = k.vfs.as_ref()?;
++                let conn = vfs.fuse().conn(dev)?;
++                Some(fuse::readers_object(&conn))
++            },
++            |k| {
++                crate::bug::host_call("Machine::fuse_read", || {
++                    if k.shutting_down {
++                        return Err(Errno::ENODEV);
++                    }
++                    let vfs = k.vfs.as_ref().ok_or(Errno::ENODEV)?;
++                    let conn = vfs.fuse().conn(dev).ok_or(Errno::ENODEV)?;
++                    fuse::host_try_read(&conn, max_len)
++                })
++                .unwrap_or(Err(Errno::EIO))
++                .transpose()
++            },
++        )
++        .expect("waited without a deadline")
++    }
++
++    /// Writes a FUSE reply message from the host daemon for FUSE instance `dev`.
++    pub fn fuse_write(&self, dev: u64, data: &[u8]) -> Result<usize, Errno> {
++        crate::bug::host_call("Machine::fuse_write", || {
++            let k = self.shared.lock();
++            let vfs = k.vfs.as_ref().ok_or(Errno::ENODEV)?;
++            let conn = vfs.fuse().conn(dev).ok_or(Errno::ENOENT)?;
++            fuse::host_write_reply(vfs, &conn, data)
++        })
++        .unwrap_or(Err(Errno::EIO))
++    }
++
++    /// Aborts host-mounted FUSE instance `dev`, waking any blocked `fuse_read` threads with
++    /// `ENODEV` and failing pending guest requests with `ECONNABORTED`.
++    pub fn fuse_abort(&self, dev: u64) {
++        crate::bug::host_call("Machine::fuse_abort", || {
++            let k = self.shared.lock();
++            if let Some(vfs) = &k.vfs
++                && let Some(conn) = vfs.fuse().conn(dev)
++            {
++                conn.borrow_mut().abort();
++            }
++        });
++    }
++}
+diff --git a/core/kernel/src/lib.rs b/core/kernel/src/lib.rs
+index 34a265d..8156c28 100644
+--- a/core/kernel/src/lib.rs
++++ b/core/kernel/src/lib.rs
+@@ -18,6 +18,7 @@ mod fd;
+ mod forward;
+ mod futex;
+ pub mod gpu;
++mod host_bridge;
+ mod inittab;
+ mod ipc;
+ mod itimer;
+@@ -61,6 +62,7 @@ mod watchdog;
+ pub use appine_engine::DbtStats;
+ pub use appine_hal::net::Route as HostRoute;
+ pub use bug::{KillReason, KillReport};
++pub use host_bridge::import_host_file;
+ pub use inittab::Power;
+ pub use loader::LoadError;
+ pub use machine::{HostPoll, Machine, MachineOptions, SHUTDOWN_TIMEOUT, Stdio, run};
+diff --git a/core/kernel/src/machine.rs b/core/kernel/src/machine.rs
+index 5ebfb1d..145d038 100644
+--- a/core/kernel/src/machine.rs
++++ b/core/kernel/src/machine.rs
+@@ -100,7 +100,7 @@ static RUNNING: std::sync::Mutex<Vec<(PathBuf, std::sync::Weak<Shared>)>> =
+ 
+ /// A guest kernel instance. Dropping it ends every guest process.
+ pub struct Machine {
+-    shared: Arc<Shared>,
++    pub(crate) shared: Arc<Shared>,
+     timers: Option<JoinHandle<()>>,
+     watchdog: Option<Watchdog>,
+ }
+@@ -1121,7 +1121,7 @@ impl Machine {
+ 
+     /// Checks `cond` repeatedly with the BKL held until it gives a result or `deadline` passes,
+     /// lazily resolving an optional wake object under the same BKL acquisition only when blocking.
+-    fn wait_deadline<T>(
++    pub(crate) fn wait_deadline<T>(
+         &self,
+         interest: u32,
+         deadline: Option<std::time::Instant>,
+diff --git a/core/kernel/src/vfs/fuse.rs b/core/kernel/src/vfs/fuse.rs
+index be52b9a..d71007f 100644
+--- a/core/kernel/src/vfs/fuse.rs
++++ b/core/kernel/src/vfs/fuse.rs
+@@ -638,7 +638,7 @@ impl Conn {
+         if self.opts.allow_other {
+             let mut ns = Some(cred.user_ns.clone());
+             while let Some(n) = ns {
+-                if Rc::ptr_eq(&n, &self.user_ns) {
++                if Rc::ptr_eq(&n, &self.user_ns) || (n.level == 0 && self.user_ns.level == 0) {
+                     return true;
+                 }
+                 ns = n.parent.clone();
+@@ -3543,6 +3543,170 @@ pub(crate) fn snapshot(
+     Ok(file)
+ }
+ 
++// ---- Host-side FUSE bridge (used by host_bridge) ----
++
++impl Conn {
++    /// Marks a host-side FUSE daemon as attached to this connection so closing
++    /// guest descriptors cannot prematurely abort it.
++    pub(crate) fn attach_host_dev(&mut self) {
++        self.devs += 1;
++    }
++}
++
++/// Wake object signalled whenever a new FUSE request, interrupt, forget, or
++/// abort is ready for a host-side daemon reading `conn`.
++pub(crate) fn readers_object(conn: &RefCell<Conn>) -> wake::Object {
++    readers(conn)
++}
++
++/// Non-blocking host read of one complete FUSE wire message from `conn`.
++/// Returns `Ok(None)` when no message is queued yet, or `Err(Errno::ENODEV)`
++/// once the connection has been aborted.
++pub(crate) fn host_try_read(
++    conn: &Rc<RefCell<Conn>>,
++    len: usize,
++) -> Result<Option<Vec<u8>>, Errno> {
++    {
++        let c = conn.borrow();
++        let min = MIN_READ_BUFFER.max(IN_HEADER + 40 + c.max_write as usize);
++        if len < min {
++            return Err(Errno::EINVAL);
++        }
++    }
++    loop {
++        let mut ended = false;
++        let staged = {
++            let mut c = conn.borrow_mut();
++            if c.aborted {
++                return Err(Errno::ENODEV);
++            }
++            c.stage_read(len, &mut ended)
++        };
++        if ended {
++            request_wake_object(answers(conn));
++        }
++        if let Some((item, message)) = staged {
++            if conn.borrow_mut().commit_read(item) {
++                request_wake_object(readers(conn));
++            }
++            return Ok(Some(message));
++        }
++        if ended {
++            continue;
++        }
++        return Ok(None);
++    }
++}
++
++/// Delivers one FUSE reply message from a host-side daemon into `conn`.
++/// Matches `dev_write` semantics except unsolicited notifications (`unique == 0`)
++/// are rejected with `EINVAL`.
++pub(crate) fn host_write_reply(
++    vfs: &super::Vfs,
++    conn: &Rc<RefCell<Conn>>,
++    data: &[u8],
++) -> Result<usize, Errno> {
++    if data.len() < OUT_HEADER {
++        return Err(Errno::EINVAL);
++    }
++    let mut f = Fields::new(data);
++    let (len, error, unique) = (f.u32()? as usize, f.u32()? as i32, f.u64()?);
++    if len != data.len() {
++        return Err(Errno::EINVAL);
++    }
++    let body = &data[OUT_HEADER..];
++    if conn.borrow().aborted {
++        return Err(Errno::ENOENT);
++    }
++    if unique == 0 {
++        return Err(Errno::EINVAL);
++    }
++    if error > 0 || error <= -512 {
++        return Err(Errno::EINVAL);
++    }
++    let mut c = conn.borrow_mut();
++    let orig = unique & !INT_REQ_BIT;
++    let sent = c
++        .requests
++        .get(&orig)
++        .filter(|r| matches!(r.state, ReqState::Sent))
++        .map(|r| {
++            (
++                u32::from_le_bytes(r.message[4..8].try_into().unwrap()),
++                r.background,
++            )
++        });
++    if matches!(sent, Some((op::INIT, _))) && unique & INT_REQ_BIT == 0 {
++        c.requests.remove(&unique);
++        let result = init_reply(&mut c, error, body);
++        drop(c);
++        request_wake_object(answers(conn));
++        return result.map(|()| len);
++    }
++    if error != 0 && !body.is_empty() {
++        return Err(Errno::EINVAL);
++    }
++    let (opcode, background) = sent.ok_or(Errno::ENOENT)?;
++    if unique & INT_REQ_BIT != 0 {
++        if !body.is_empty() {
++            return Err(Errno::EINVAL);
++        }
++        if error == -Errno::ENOSYS.0 {
++            c.no |= no::INTERRUPT;
++        } else if error == -Errno::EAGAIN.0 {
++            c.interrupts.push_back(orig);
++            drop(c);
++            request_wake_object(readers(conn));
++        }
++        return Ok(len);
++    }
++    let reply = if error == 0 {
++        Ok(body.to_vec())
++    } else {
++        Err(Errno(-error))
++    };
++    if reply == Err(Errno::ENOSYS) {
++        c.no |= match opcode {
++            op::OPEN => no::OPEN,
++            op::OPENDIR => no::OPENDIR,
++            op::FLUSH => no::FLUSH,
++            op::ACCESS => no::ACCESS,
++            op::CREATE => no::CREATE,
++            op::FSYNC => no::FSYNC,
++            op::FSYNCDIR => no::FSYNCDIR,
++            op::GETXATTR => no::GETXATTR,
++            op::SETXATTR => no::SETXATTR,
++            op::LISTXATTR => no::LISTXATTR,
++            op::REMOVEXATTR => no::REMOVEXATTR,
++            op::LSEEK => no::LSEEK,
++            op::FALLOCATE => no::FALLOCATE,
++            op::RENAME2 => no::RENAME2,
++            op::STATX => no::STATX,
++            _ => 0,
++        };
++    }
++    if background {
++        let removed = c.requests.remove(&unique);
++        if let Some(r) = &removed
++            && matches!(opcode, op::RELEASE | op::RELEASEDIR)
++        {
++            c.note_request_done(&r.message);
++        }
++        let wb = removed.and_then(|r| r.writeback);
++        drop(c);
++        if let Some(wb) = wb {
++            finish_bg_writeback(vfs, wb, reply);
++        }
++        return Ok(len);
++    }
++    if let Some(r) = c.requests.get_mut(&unique) {
++        r.state = ReqState::Done(reply);
++    }
++    drop(c);
++    request_wake_object(answers(conn));
++    Ok(len)
++}
++
+ #[cfg(test)]
+ pub(crate) mod tests {
+     use super::*;
+diff --git a/core/kernel/src/vfs/mod.rs b/core/kernel/src/vfs/mod.rs
+index 5e687c4..737cc27 100644
+--- a/core/kernel/src/vfs/mod.rs
++++ b/core/kernel/src/vfs/mod.rs
+@@ -5597,7 +5597,7 @@ fn needs_resolv_conf(store: &Store) -> Result<bool, Errno> {
+     Ok(store.lookup(etc, b"resolv.conf")?.is_none())
+ }
+ 
+-fn validate_host_path(path: &[u8]) -> Result<(), Errno> {
++pub(crate) fn validate_host_path(path: &[u8]) -> Result<(), Errno> {
+     if !path.starts_with(b"/") || path.contains(&0) {
+         return Err(Errno::EINVAL);
+     }
+@@ -5833,7 +5833,7 @@ impl<'p> WalkPending<'p> {
+ }
+ 
+ /// Splits path components, dropping empty components and `.`.
+-fn split(path: &[u8]) -> impl DoubleEndedIterator<Item = Vec<u8>> + '_ {
++pub(crate) fn split(path: &[u8]) -> impl DoubleEndedIterator<Item = Vec<u8>> + '_ {
+     path.split(|&b| b == b'/')
+         .filter(|c| !c.is_empty() && *c != b".")
+         .map(<[u8]>::to_vec)

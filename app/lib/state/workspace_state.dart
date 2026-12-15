@@ -6,7 +6,11 @@ import 'package:dartssh2/dartssh2.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import 'connection_state.dart';
+import 'runtime_state.dart';
 import 'workspaces_state.dart';
+
+bool isSafGuestPath(String path) =>
+    path == '/mnt/saf' || path.startsWith('/mnt/saf/');
 
 class WorkspaceEntry {
   const WorkspaceEntry({
@@ -67,11 +71,14 @@ class WorkspaceState {
 }
 
 /// Browses, reads, edits, creates, and deletes files in either the on-device Android
-/// workspace (including mounted phone storage) or the active remote SSH host (via SFTP).
+/// workspace (including mounted phone storage and SAF `/mnt/saf` trees) or the active
+/// remote SSH host (via SFTP).
 class WorkspaceController extends Notifier<WorkspaceState> {
   SftpClient? _sftp;
   Future<SftpClient>? _sftpFuture;
   SSHClient? _sftpOwner;
+
+  bool _isSaf(String path) => !state.isRemote && isSafGuestPath(path);
 
   void _resetSftp() {
     _sftp?.close();
@@ -142,11 +149,16 @@ class WorkspaceController extends Notifier<WorkspaceState> {
     return future;
   }
 
+  /// Lists all entries at [path] (local filesystem, SAF bridge, or remote SFTP).
+  Future<List<WorkspaceEntry>> listEntries(String path) async {
+    if (state.isRemote) return _listRemote(path);
+    if (isSafGuestPath(path)) return _listSaf(path);
+    return _listLocal(path, createIfMissing: false);
+  }
+
   /// Lists subdirectories at any path (for the DSH Go DirectoryBrowserPage).
   Future<List<WorkspaceEntry>> listSubdirectories(String path) async {
-    final entries = state.isRemote
-        ? await _listRemote(path)
-        : await _listLocal(path, createIfMissing: false);
+    final entries = await listEntries(path);
     final dirs = entries.where((e) => e.isDirectory).toList()
       ..sort((a, b) => a.name.toLowerCase().compareTo(b.name.toLowerCase()));
     return dirs;
@@ -172,9 +184,12 @@ class WorkspaceController extends Notifier<WorkspaceState> {
     if (state.isRemote) {
       final sftp = await _requireSftp();
       await sftp.mkdir(target);
-    } else {
-      await Directory(target).create(recursive: true);
+      return target;
     }
+    if (_isSaf(parentPath)) {
+      return ref.read(runtimeChannelProvider).safMkdir(parentPath, clean);
+    }
+    await Directory(target).create(recursive: true);
     return target;
   }
 
@@ -185,7 +200,9 @@ class WorkspaceController extends Notifier<WorkspaceState> {
     try {
       final list = state.isRemote
           ? await _listRemote(path)
-          : await _listLocal(path, createIfMissing: path == state.rootPath);
+          : isSafGuestPath(path)
+              ? await _listSaf(path)
+              : await _listLocal(path, createIfMissing: path == state.rootPath);
       list.sort((a, b) {
         if (a.isDirectory != b.isDirectory) return a.isDirectory ? -1 : 1;
         return a.name.toLowerCase().compareTo(b.name.toLowerCase());
@@ -227,6 +244,13 @@ class WorkspaceController extends Notifier<WorkspaceState> {
         await file.close();
       }
     }
+    if (_isSaf(path)) {
+      final bytes = await ref.read(runtimeChannelProvider).safReadBytes(
+            path,
+            maxBytes: _maxInlineReadBytes,
+          );
+      return utf8.decode(bytes, allowMalformed: true);
+    }
     final file = File(path);
     final size = await file.length();
     if (size > _maxInlineReadBytes) {
@@ -237,7 +261,7 @@ class WorkspaceController extends Notifier<WorkspaceState> {
   }
 
   /// Reads raw bytes of a file (for inline image previews & fullscreen lightbox)
-  /// from either local Android storage or the active remote SSH host via SFTP.
+  /// from local Android storage, SAF mounts, or the active remote SSH host via SFTP.
   Future<Uint8List> readFileBytes(
     String path, {
     int maxBytes = 12 * 1024 * 1024,
@@ -257,6 +281,12 @@ class WorkspaceController extends Notifier<WorkspaceState> {
       } finally {
         await file.close();
       }
+    }
+    if (_isSaf(path)) {
+      return ref.read(runtimeChannelProvider).safReadBytes(
+            path,
+            maxBytes: maxBytes,
+          );
     }
     final file = File(path);
     final size = await file.length();
@@ -283,6 +313,8 @@ class WorkspaceController extends Notifier<WorkspaceState> {
       } finally {
         await file.close();
       }
+    } else if (_isSaf(path)) {
+      await ref.read(runtimeChannelProvider).safWriteBytes(path, bytes);
     } else {
       await File(path).writeAsBytes(bytes, flush: true);
     }
@@ -317,6 +349,8 @@ class WorkspaceController extends Notifier<WorkspaceState> {
       } else {
         await sftp.remove(entry.path);
       }
+    } else if (_isSaf(entry.path)) {
+      await ref.read(runtimeChannelProvider).safDelete(entry.path);
     } else {
       if (entry.isDirectory) {
         final type = await FileSystemEntity.type(entry.path, followLinks: false);
@@ -351,6 +385,25 @@ class WorkspaceController extends Notifier<WorkspaceState> {
       }
     }
     await sftp.rmdir(dirPath);
+  }
+
+  Future<List<WorkspaceEntry>> _listSaf(String path) async {
+    final rows = await ref.read(runtimeChannelProvider).safList(path);
+    return [
+      for (final row in rows)
+        if ((row['name'] as String?)?.isNotEmpty == true)
+          WorkspaceEntry(
+            name: row['name']! as String,
+            path: row['path'] as String? ?? _join(path, row['name']! as String),
+            isDirectory: row['isDirectory'] == true,
+            sizeBytes: (row['sizeBytes'] as num?)?.toInt() ?? 0,
+            modifiedAt: ((row['modifiedMs'] as num?)?.toInt() ?? 0) > 0
+                ? DateTime.fromMillisecondsSinceEpoch(
+                    (row['modifiedMs']! as num).toInt(),
+                  )
+                : null,
+          ),
+    ];
   }
 
   Future<List<WorkspaceEntry>> _listLocal(
@@ -453,11 +506,42 @@ Future<List<MentionCandidate>> scanWorkspaceMentionCandidates(
   String rootPath, {
   int maxDepth = 3,
   int maxEntries = 200,
+  Future<List<WorkspaceEntry>> Function(String path)? listSaf,
 }) async {
   final cleanRoot = rootPath.endsWith('/') && rootPath.length > 1
       ? rootPath.substring(0, rootPath.length - 1)
       : rootPath;
   if (cleanRoot.isEmpty) return const [];
+
+  if (isSafGuestPath(cleanRoot)) {
+    if (listSaf == null) return const [];
+    final results = <MentionCandidate>[];
+    final queue = <(String, String, int)>[(cleanRoot, '', 0)];
+    while (queue.isNotEmpty && results.length < maxEntries) {
+      final (dirPath, prefix, depth) = queue.removeAt(0);
+      List<WorkspaceEntry> children;
+      try {
+        children = await listSaf(dirPath);
+      } catch (_) {
+        continue;
+      }
+      children.sort((a, b) => a.name.toLowerCase().compareTo(b.name.toLowerCase()));
+      for (final entry in children) {
+        if (results.length >= maxEntries) break;
+        final name = entry.name;
+        if (name.isEmpty) continue;
+        if (entry.isDirectory && _mentionSkipDirs.contains(name)) continue;
+        if (name.startsWith('.') && name != '.env' && name != '.gitignore') continue;
+        final rel = prefix.isEmpty ? name : '$prefix/$name';
+        results.add(MentionCandidate(relativePath: rel, isDirectory: entry.isDirectory));
+        if (entry.isDirectory && depth + 1 < maxDepth) {
+          queue.add((entry.path, rel, depth + 1));
+        }
+      }
+    }
+    return results;
+  }
+
   final rootDir = Directory(cleanRoot);
   if (!await rootDir.exists()) return const [];
 

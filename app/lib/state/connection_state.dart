@@ -138,9 +138,11 @@ class ActiveConnectionController extends AsyncNotifier<HostConnection?> {
           final runtimeStatus = buildRef.read(localRuntimeProvider).status;
           if (runtimeStatus.isRunning &&
               runtimeStatus.port == port &&
-              _localAutoReconnectAttempts < 3) {
+              _localAutoReconnectAttempts < 6) {
             final attempt = ++_localAutoReconnectAttempts;
-            await Future<void>.delayed(Duration(milliseconds: 300 * attempt));
+            const delaysMs = [300, 600, 1200, 2000, 3000, 4000];
+            final delayMs = delaysMs[(attempt - 1).clamp(0, delaysMs.length - 1)];
+            await Future<void>.delayed(Duration(milliseconds: delayMs));
             if (cancelled || !buildRef.mounted) return;
             if (identical(state.value, conn) &&
                 buildRef.read(localRuntimeProvider).status.isRunning) {

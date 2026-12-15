@@ -1,0 +1,26 @@
+[package]
+name = "agy-appine-runner"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.90"
+license = "AGPL-3.0-or-later"
+publish = false
+
+# Standalone workspace so building the runner does not depend on third_party/appine's
+# GUI / Zig / Virgl workspace members.
+[workspace]
+
+[[bin]]
+name = "appine-run"
+path = "src/main.rs"
+
+[dependencies]
+appine-hal = { path = "../../.work/appine-src/core/hal" }
+appine-kernel = { path = "../../.work/appine-src/core/kernel" }
+libc = "0.2"
+
+[profile.android-release]
+inherits = "release"
+lto = true
+codegen-units = 1
+strip = "symbols"

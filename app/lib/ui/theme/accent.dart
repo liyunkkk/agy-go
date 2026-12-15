@@ -208,6 +208,66 @@ class AppAccent {
     graphite,
   ];
 
+  /// Synthesizes a harmonious light/dark [AppAccent] palette from any arbitrary
+  /// seed [Color] (used by custom accent swatches and dynamic wallpaper extraction).
+  factory AppAccent.fromSeedColor(
+    Color seedColor, {
+    String id = 'custom',
+    String label = '自定义',
+    String labelEn = 'Custom',
+  }) {
+    final base = HSLColor.fromColor(seedColor);
+    final hue = base.hue;
+    final sat = base.saturation.clamp(0.24, 0.78);
+    final seed = base
+        .withSaturation(sat)
+        .withLightness(base.lightness.clamp(0.32, 0.48))
+        .toColor();
+    final pressed = base
+        .withSaturation((sat + 0.04).clamp(0.24, 0.84))
+        .withLightness((base.lightness.clamp(0.32, 0.48) - 0.07).clamp(0.20, 0.44))
+        .toColor();
+    final container = HSLColor.fromAHSL(1, hue, (sat * 0.75).clamp(0.18, 0.60), 0.91).toColor();
+    final onContainer = HSLColor.fromAHSL(1, hue, (sat * 0.95).clamp(0.24, 0.75), 0.22).toColor();
+    final bubble = HSLColor.fromAHSL(1, hue, (sat * 0.72).clamp(0.16, 0.56), 0.89).toColor();
+    final glow = HSLColor.fromAHSL(1, hue, (sat * 0.85).clamp(0.22, 0.70), 0.78).toColor();
+
+    final seedDark = HSLColor.fromAHSL(1, hue, (sat * 0.82).clamp(0.25, 0.70), 0.74).toColor();
+    final pressedDark = HSLColor.fromAHSL(1, hue, (sat * 0.80).clamp(0.24, 0.68), 0.67).toColor();
+    final onSeedDark = HSLColor.fromAHSL(1, hue, (sat * 0.85).clamp(0.20, 0.65), 0.14).toColor();
+    final containerDark = HSLColor.fromAHSL(1, hue, (sat * 0.65).clamp(0.18, 0.50), 0.26).toColor();
+    final onContainerDark = HSLColor.fromAHSL(1, hue, (sat * 0.65).clamp(0.18, 0.52), 0.90).toColor();
+    final bubbleDark = HSLColor.fromAHSL(1, hue, (sat * 0.45).clamp(0.14, 0.38), 0.21).toColor();
+    final glowDark = HSLColor.fromAHSL(1, hue, (sat * 0.58).clamp(0.18, 0.48), 0.43).toColor();
+
+    final shiftedHue = (hue + 28) % 360;
+    final haze = HSLColor.fromAHSL(1, shiftedHue, (sat * 0.60).clamp(0.18, 0.48), 0.84).toColor();
+    final hazeDark = HSLColor.fromAHSL(1, shiftedHue, (sat * 0.42).clamp(0.14, 0.36), 0.33).toColor();
+
+    return AppAccent(
+      id: id,
+      label: label,
+      labelEn: labelEn,
+      seed: seed,
+      pressed: pressed,
+      container: container,
+      onContainer: onContainer,
+      bubble: bubble,
+      glow: glow,
+      seedDark: seedDark,
+      pressedDark: pressedDark,
+      onSeedDark: onSeedDark,
+      containerDark: containerDark,
+      onContainerDark: onContainerDark,
+      bubbleDark: bubbleDark,
+      glowDark: glowDark,
+      tintHue: hue,
+      tintChroma: (sat * 1.1).clamp(0.25, 1.0),
+      haze: haze,
+      hazeDark: hazeDark,
+    );
+  }
+
   static AppAccent fromId(AppAccentId id) => switch (id) {
     AppAccentId.mist => mist,
     AppAccentId.daiqing => daiqing,
@@ -218,8 +278,11 @@ class AppAccent {
   };
 
   @override
-  bool operator ==(Object other) => other is AppAccent && other.id == id;
+  bool operator ==(Object other) =>
+      other is AppAccent &&
+      other.id == id &&
+      other.seed.toARGB32() == seed.toARGB32();
 
   @override
-  int get hashCode => id.hashCode;
+  int get hashCode => Object.hash(id, seed.toARGB32());
 }

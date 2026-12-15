@@ -89,8 +89,17 @@ class SystemPlugin(
                 result.success(true)
             }
             "setBackgroundKeepAlive" -> {
-                val active = call.argument<Boolean>("active") ?: false
-                AgyService.setTurnActive(context, active)
+                val active = call.argument<Boolean>("active")
+                val keepEngineAwake = call.argument<Boolean>("keepEngineAwake")
+                val silentAudioAntiFreeze = call.argument<Boolean>("silentAudioAntiFreeze")
+                val inBackground = call.argument<Boolean>("inBackground")
+                AgyService.configureKeepAlive(
+                    context = context,
+                    turnActive = active,
+                    keepEngineAwake = keepEngineAwake,
+                    silentAudioAntiFreeze = silentAudioAntiFreeze,
+                    inBackground = inBackground,
+                )
                 result.success(true)
             }
             "getLaunchState" -> {
@@ -161,6 +170,7 @@ class SystemPlugin(
                     @Suppress("DEPRECATION")
                     pkgInfo.versionCode.toLong()
                 }
+                val diag = AgyService.diagnostics()
                 result.success(
                     mapOf(
                         "manufacturer" to Build.MANUFACTURER,
@@ -170,6 +180,11 @@ class SystemPlugin(
                         "ignoringBatteryOptimizations" to ignoringBattery,
                         "versionName" to (pkgInfo.versionName ?: "1.0.0"),
                         "versionCode" to versionCode,
+                        "foregroundServiceActive" to (diag["foregroundServiceActive"] == true),
+                        "wakeLockHeld" to (diag["wakeLockHeld"] == true),
+                        "wifiLockHeld" to (diag["wifiLockHeld"] == true),
+                        "silentAudioActive" to (diag["silentAudioActive"] == true),
+                        "lastForegroundError" to diag["lastForegroundError"],
                     ),
                 )
             }
@@ -535,8 +550,186 @@ class SystemPlugin(
                     }
                 }
             }
+            "shareLocalFile" -> {
+                val rawPath = call.argument<String>("path")?.trim() ?: ""
+                val explicitMime = call.argument<String>("mimeType")?.trim()?.takeIf { it.isNotEmpty() }
+                val title = call.argument<String>("title")?.trim()?.ifEmpty { null } ?: "分享文件"
+                if (rawPath.isEmpty()) {
+                    result.error("INVALID_ARGS", "path required", null)
+                    return
+                }
+                thread(name = "agy-share-file", isDaemon = true) {
+                    try {
+                        val src = java.io.File(rawPath)
+                        if (!src.exists() || !src.isFile || !src.canRead()) {
+                            mainHandler.post { result.error("FILE_NOT_FOUND", "文件不存在或无权限读取", null) }
+                            return@thread
+                        }
+                        if (src.length() > MAX_APK_BYTES) {
+                            mainHandler.post { result.error("FILE_TOO_LARGE", "文件超过 250 MB 限制", null) }
+                            return@thread
+                        }
+                        val outDir = File(context.cacheDir, "shares").apply { mkdirs() }
+                        pruneCacheDir(outDir, maxFiles = 20, maxAgeMs = 7L * 24 * 3600 * 1000)
+                        val safeName = sanitizeSafeFileName(src.name, maxUtf8Bytes = 180, fallbackPrefix = "share")
+                        val staged = File(outDir, safeName)
+                        val canonDir = outDir.canonicalPath + File.separator
+                        if (!staged.canonicalPath.startsWith(canonDir)) {
+                            throw SecurityException("Invalid share filename")
+                        }
+                        src.inputStream().use { input ->
+                            FileOutputStream(staged).use { output ->
+                                input.copyTo(output, bufferSize = 32 * 1024)
+                            }
+                        }
+                        val uri = FileProvider.getUriForFile(
+                            context,
+                            "${context.packageName}.fileprovider",
+                            staged,
+                        )
+                        val mime = inferMimeType(src.name, explicitMime)
+                        val shareIntent = Intent(Intent.ACTION_SEND).apply {
+                            type = mime
+                            putExtra(Intent.EXTRA_STREAM, uri)
+                            clipData = ClipData.newRawUri("", uri)
+                            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                        }
+                        val chooser = Intent.createChooser(shareIntent, title).apply {
+                            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                        }
+                        mainHandler.post {
+                            try {
+                                context.startActivity(chooser)
+                                result.success(staged.absolutePath)
+                            } catch (e: Throwable) {
+                                result.error("SHARE_FAILED", e.message, null)
+                            }
+                        }
+                    } catch (e: Throwable) {
+                        mainHandler.post { result.error("SHARE_FAILED", e.message, null) }
+                    }
+                }
+            }
+            "saveFileToDownloads" -> {
+                val rawPath = call.argument<String>("path")?.trim() ?: ""
+                val requestedName = call.argument<String>("filename")?.trim()?.takeIf { it.isNotEmpty() }
+                if (rawPath.isEmpty()) {
+                    result.error("INVALID_ARGS", "path required", null)
+                    return
+                }
+                thread(name = "agy-save-downloads", isDaemon = true) {
+                    try {
+                        val src = File(rawPath)
+                        if (!src.exists() || !src.isFile || !src.canRead()) {
+                            mainHandler.post { result.error("FILE_NOT_FOUND", "源文件不存在或不可读", null) }
+                            return@thread
+                        }
+                        val safeName = sanitizeSafeFileName(
+                            requestedName ?: src.name,
+                            maxUtf8Bytes = 180,
+                            fallbackPrefix = "agy_file",
+                        )
+                        val savedPath = copyToPublicDownloads(src, safeName)
+                        mainHandler.post { result.success(savedPath) }
+                    } catch (e: Throwable) {
+                        mainHandler.post { result.error("SAVE_FAILED", e.message ?: "保存到下载目录失败", null) }
+                    }
+                }
+            }
+            "installLocalApk" -> {
+                val rawPath = call.argument<String>("path")?.trim() ?: ""
+                if (rawPath.isEmpty()) {
+                    result.error("INVALID_ARGS", "path required", null)
+                    return
+                }
+                thread(name = "agy-install-local-apk", isDaemon = true) {
+                    try {
+                        val src = File(rawPath)
+                        if (!src.exists() || !src.isFile || !src.canRead()) {
+                            mainHandler.post { result.error("FILE_NOT_FOUND", "APK 文件不存在或不可读", null) }
+                            return@thread
+                        }
+                        if (src.length() > MAX_APK_BYTES) {
+                            mainHandler.post { result.error("FILE_TOO_LARGE", "APK 超过 250 MB 限制", null) }
+                            return@thread
+                        }
+                        val outDir = File(context.cacheDir, "updates").apply { mkdirs() }
+                        pruneCacheDir(outDir, maxFiles = 10, maxAgeMs = 48L * 3600 * 1000)
+                        val safeName = sanitizeSafeFileName(
+                            if (src.name.endsWith(".apk", ignoreCase = true)) src.name else "${src.name}.apk",
+                            maxUtf8Bytes = 180,
+                            fallbackPrefix = "delivered",
+                        )
+                        val staged = File(outDir, safeName)
+                        src.inputStream().use { input ->
+                            FileOutputStream(staged).use { output ->
+                                input.copyTo(output, bufferSize = 32 * 1024)
+                            }
+                        }
+                        val archiveInfo = context.packageManager.getPackageArchiveInfo(staged.absolutePath, 0)
+                        if (archiveInfo == null) {
+                            staged.delete()
+                            throw IllegalArgumentException("该文件不是有效的 Android APK 安装包")
+                        }
+                        mainHandler.post {
+                            try {
+                                installApkFile(staged)
+                                result.success(staged.absolutePath)
+                            } catch (e: Throwable) {
+                                result.error("INSTALL_FAILED", e.message, null)
+                            }
+                        }
+                    } catch (e: Throwable) {
+                        mainHandler.post { result.error("INSTALL_FAILED", e.message, null) }
+                    }
+                }
+            }
+            "getLauncherIcon" -> {
+                result.success(currentLauncherIconId())
+            }
+            "setLauncherIcon" -> {
+                val id = (call.argument<String>("id") ?: "default").trim().lowercase(Locale.ROOT)
+                val ok = switchLauncherIcon(id)
+                result.success(ok)
+            }
             else -> result.notImplemented()
         }
+    }
+
+    private fun currentLauncherIconId(): String {
+        val pm = context.packageManager
+        for ((id, suffix) in LAUNCHER_ALIASES) {
+            val cn = ComponentName(context.packageName, "${context.packageName}$suffix")
+            val state = runCatching { pm.getComponentEnabledSetting(cn) }.getOrNull()
+            if (state == PackageManager.COMPONENT_ENABLED_STATE_ENABLED) {
+                return id
+            }
+        }
+        return "default"
+    }
+
+    private fun switchLauncherIcon(rawTargetId: String): Boolean {
+        val targetId = normalizeLauncherIconId(rawTargetId) ?: return false
+        val targetSuffix = LAUNCHER_ALIASES[targetId] ?: return false
+        val pm = context.packageManager
+        val pkg = context.packageName
+        // Enable the target alias FIRST so the launcher icon never briefly disappears if killed midway.
+        return runCatching {
+            pm.setComponentEnabledSetting(
+                ComponentName(pkg, "$pkg$targetSuffix"),
+                PackageManager.COMPONENT_ENABLED_STATE_ENABLED,
+                PackageManager.DONT_KILL_APP,
+            )
+            for ((id, suffix) in LAUNCHER_ALIASES) {
+                if (id == targetId) continue
+                pm.setComponentEnabledSetting(
+                    ComponentName(pkg, "$pkg$suffix"),
+                    PackageManager.COMPONENT_ENABLED_STATE_DISABLED,
+                    PackageManager.DONT_KILL_APP,
+                )
+            }
+            true
+        }.getOrDefault(false)
     }
 
     @Suppress("DEPRECATION")
@@ -1019,6 +1212,62 @@ class SystemPlugin(
         context.startActivity(intent)
     }
 
+    private fun copyToPublicDownloads(src: File, filename: String): String {
+        val directDir = File(io.github.kailian5922.agy_go.runtime.PhoneStorage.outputDir())
+        val directErr: Throwable? = try {
+            if (directDir.exists() || directDir.mkdirs()) {
+                val dst = uniqueDestinationFile(directDir, filename)
+                src.inputStream().use { input ->
+                    FileOutputStream(dst).use { output ->
+                        input.copyTo(output, bufferSize = 32 * 1024)
+                    }
+                }
+                return dst.absolutePath
+            }
+            null
+        } catch (t: Throwable) {
+            t
+        }
+
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            val values = android.content.ContentValues().apply {
+                put(MediaStore.Downloads.DISPLAY_NAME, filename)
+                put(MediaStore.Downloads.MIME_TYPE, inferMimeType(filename, null))
+                put(MediaStore.Downloads.RELATIVE_PATH, "${android.os.Environment.DIRECTORY_DOWNLOADS}/AGY-Go")
+            }
+            val resolver = context.contentResolver
+            val uri = resolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values)
+                ?: throw IllegalStateException("无法创建下载目录条目", directErr)
+            try {
+                resolver.openOutputStream(uri)?.use { out ->
+                    src.inputStream().use { input ->
+                        input.copyTo(out, bufferSize = 32 * 1024)
+                    }
+                } ?: throw IllegalStateException("无法打开下载目录输出流")
+                return "${io.github.kailian5922.agy_go.runtime.PhoneStorage.outputDir()}/$filename"
+            } catch (t: Throwable) {
+                runCatching { resolver.delete(uri, null, null) }
+                throw t
+            }
+        }
+        throw IllegalStateException(
+            "无法写入下载目录，请先授予存储权限${directErr?.message?.let { "（$it）" } ?: ""}",
+        )
+    }
+
+    private fun uniqueDestinationFile(dir: File, filename: String): File {
+        val candidate = File(dir, filename)
+        if (!candidate.exists()) return candidate
+        val dot = filename.lastIndexOf('.')
+        val stem = if (dot > 0) filename.substring(0, dot) else filename
+        val ext = if (dot > 0) filename.substring(dot) else ""
+        for (i in 1..999) {
+            val alt = File(dir, "${stem}_$i$ext")
+            if (!alt.exists()) return alt
+        }
+        return File(dir, "${stem}_${System.currentTimeMillis()}$ext")
+    }
+
     private fun pruneCacheDir(dir: File, maxFiles: Int, maxAgeMs: Long) {
         try {
             val files = dir.listFiles()?.filter { it.isFile }?.sortedByDescending { it.lastModified() } ?: return
@@ -1190,6 +1439,24 @@ class SystemPlugin(
                 data.data?.let { out.add(it) }
             }
             return out.toList()
+        internal val LAUNCHER_ALIASES = linkedMapOf(
+            "default" to ".LauncherDefault",
+            "mallow" to ".LauncherPet",
+            "gradient_dark" to ".LauncherAurora",
+            "gradient_light" to ".LauncherGradientLight",
+            "zenith_dark" to ".LauncherObsidian",
+            "zenith_light" to ".LauncherZenithLight",
+        )
+
+        internal fun normalizeLauncherIconId(raw: String?): String? {
+            val id = raw?.trim()?.lowercase(Locale.ROOT) ?: return null
+            val canonical = when (id) {
+                "aurora" -> "gradient_dark"
+                "obsidian" -> "zenith_dark"
+                "pet" -> "mallow"
+                else -> id
+            }
+            return if (LAUNCHER_ALIASES.containsKey(canonical)) canonical else null
         }
     }
 }

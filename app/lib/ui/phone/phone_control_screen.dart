@@ -8,8 +8,10 @@ import 'package:material_ui/material_ui.dart';
 
 import '../../state/chat_state.dart';
 import '../../state/pet_state.dart';
+import '../../state/phone_scripts_state.dart';
 import '../../state/phone_state.dart';
 import '../../state/runtime_state.dart';
+import '../common/app_sheet.dart';
 import '../common/brief_notice.dart';
 import '../common/overview_card.dart';
 import '../common/settings_widgets.dart';
@@ -631,14 +633,19 @@ class PhoneControlScreen extends ConsumerWidget {
               SettingsTile(
                 icon:
                     selfCheck.shizukuPermissionGranted &&
-                        selfCheck.shizukuServiceConnected
+                        selfCheck.shizukuServiceConnected &&
+                        (selfCheck.activeBackend != 'shizuku' ||
+                            selfCheck.screenReadOk)
                     ? AppIcons.done
                     : AppIcons.warning,
                 tinted: false,
                 title: 'Shizuku 特权引擎（Ruto 方案）',
                 subtitle: selfCheck.shizukuPermissionGranted &&
                         selfCheck.shizukuServiceConnected
-                    ? 'UserService 已连接，支持后台虚拟屏与系统级注入'
+                    ? (selfCheck.activeBackend == 'shizuku' &&
+                              (selfCheck.screenReadDetail?.isNotEmpty ?? false)
+                          ? selfCheck.screenReadDetail!
+                          : 'UserService 已连接，支持后台虚拟屏与系统级注入')
                     : selfCheck.shizukuRunning
                     ? 'Shizuku 运行中但未授权'
                     : (selfCheck.shizukuInstalled ? '已安装但未启动' : '未安装'),
@@ -651,7 +658,10 @@ class PhoneControlScreen extends ConsumerWidget {
                 tinted: false,
                 title: '无障碍服务与读屏',
                 subtitle: selfCheck.accessibilityConnected
-                    ? (selfCheck.screenReadOk ? '已绑定，读屏正常' : '已绑定')
+                    ? (selfCheck.activeBackend == 'accessibility' &&
+                              (selfCheck.screenReadDetail?.isNotEmpty ?? false)
+                          ? selfCheck.screenReadDetail!
+                          : (selfCheck.screenReadOk ? '已绑定，读屏正常' : '已绑定'))
                     : '未绑定到系统无障碍服务',
                 chevron: false,
               ),
@@ -737,6 +747,55 @@ class PhoneControlScreen extends ConsumerWidget {
           ],
         ),
         SettingsSection(
+          title: '分应用权限规则（独立覆盖）',
+          footer: const Text(
+            '可针对单个 App 包名设定「始终确认」「禁止操控」或「放行非敏感操作」。无论怎么配置，金融/支付/密码类受保护应用与敏感操作关键词底线始终强制生效。',
+          ),
+          children: [
+            SettingsTile(
+              key: const ValueKey('phone-add-app-rule'),
+              icon: AppIcons.add,
+              tint: 4,
+              title: '添加应用规则',
+              subtitle: '按包名指定单独放行、始终确认或禁止 AI 操控',
+              onTap: () => unawaited(_showAddAppRuleSheet(context, ref)),
+            ),
+            if (phone.appRules.isEmpty)
+              Padding(
+                padding: const EdgeInsets.fromLTRB(16, 4, 16, 14),
+                child: Text(
+                  '暂无自定义分应用规则（全部应用跟随上方全局 SafetyGate 档位）。',
+                  style: theme.textTheme.bodySmall?.copyWith(
+                    color: dsh.textTertiary,
+                  ),
+                ),
+              )
+            else
+              for (final entry in phone.appRules.entries)
+                SettingsTile(
+                  icon: switch (entry.value) {
+                    PhoneAppRule.alwaysDeny => AppIcons.securityWarning,
+                    PhoneAppRule.alwaysAsk => AppIcons.askFirst,
+                    PhoneAppRule.allowNonSensitive => AppIcons.verified,
+                  },
+                  tint: entry.value == PhoneAppRule.alwaysDeny ? 3 : 4,
+                  title: entry.key,
+                  subtitle: entry.value.label,
+                  chevron: false,
+                  trailing: IconButton(
+                    icon: const Icon(AppIcons.delete, size: 18),
+                    tooltip: '移除规则',
+                    onPressed: () => unawaited(
+                      ref
+                          .read(phoneControlProvider.notifier)
+                          .setAppRule(entry.key, null),
+                    ),
+                  ),
+                ),
+          ],
+        ),
+        _PhoneScriptsSection(auditLog: phone.auditLog),
+        SettingsSection(
           title: '近期操控审计日志',
           children: [
             if (phone.auditLog.isEmpty)
@@ -763,5 +822,225 @@ class PhoneControlScreen extends ConsumerWidget {
         ),
       ],
     );
+  }
+
+  Future<void> _showAddAppRuleSheet(BuildContext context, WidgetRef ref) async {
+    final pkgCtrl = TextEditingController();
+    var selectedRule = PhoneAppRule.alwaysAsk;
+    final res = await showAppSheet<({String pkg, PhoneAppRule rule})>(
+      context,
+      isScrollControlled: true,
+      builder: (sheetCtx) => StatefulBuilder(
+        builder: (sheetCtx, setSheetState) {
+          final bottom = MediaQuery.viewInsetsOf(sheetCtx).bottom;
+          return SafeArea(
+            top: false,
+            child: Padding(
+              padding: EdgeInsets.fromLTRB(20, 14, 20, bottom + 18),
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  Text(
+                    '添加分应用操控规则',
+                    style: Theme.of(sheetCtx).textTheme.titleMedium?.copyWith(
+                      fontWeight: FontWeight.w700,
+                    ),
+                  ),
+                  const SizedBox(height: 12),
+                  TextField(
+                    controller: pkgCtrl,
+                    decoration: const InputDecoration(
+                      labelText: 'Android 应用包名',
+                      hintText: '例如 tv.danmaku.bili 或 com.example.app',
+                    ),
+                  ),
+                  const SizedBox(height: 12),
+                  Wrap(
+                    spacing: 8,
+                    runSpacing: 6,
+                    children: [
+                      for (final rule in PhoneAppRule.values)
+                        ChoiceChip(
+                          label: Text(rule.label),
+                          selected: selectedRule == rule,
+                          onSelected: (_) =>
+                              setSheetState(() => selectedRule = rule),
+                        ),
+                    ],
+                  ),
+                  const SizedBox(height: 6),
+                  Text(
+                    selectedRule.description,
+                    style: Theme.of(sheetCtx).textTheme.bodySmall?.copyWith(
+                      color: DshColors.of(sheetCtx).textTertiary,
+                    ),
+                  ),
+                  const SizedBox(height: 14),
+                  FilledButton(
+                    onPressed: () {
+                      final pkg = pkgCtrl.text.trim();
+                      if (pkg.isEmpty) return;
+                      Navigator.of(
+                        sheetCtx,
+                      ).pop((pkg: pkg, rule: selectedRule));
+                    },
+                    child: const Text('保存规则'),
+                  ),
+                ],
+              ),
+            ),
+          );
+        },
+      ),
+    );
+    pkgCtrl.dispose();
+    if (res == null) return;
+    await ref.read(phoneControlProvider.notifier).setAppRule(res.pkg, res.rule);
+    if (context.mounted) {
+      showBriefNotice(context, '已为 ${res.pkg} 设置「${res.rule.label}」');
+    }
+  }
+}
+
+class _PhoneScriptsSection extends ConsumerWidget {
+  const _PhoneScriptsSection({required this.auditLog});
+
+  final List<PhoneAuditEntry> auditLog;
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    final scriptsState = ref.watch(phoneScriptsProvider);
+    final dsh = DshColors.of(context);
+    final theme = Theme.of(context);
+    final hasRecordable = auditLog.any(
+      (e) => e.outcome == 'ok' && e.tool.startsWith('phone_'),
+    );
+
+    return SettingsSection(
+      title: '操作脚本录制与一键回放',
+      footer: const Text(
+        '可将近期成功的 phone_* 操控记录保存为可复用脚本，一键回放时仍全程经由 SafetyGate 安全闸门审计。',
+      ),
+      children: [
+        SettingsTile(
+          key: const ValueKey('phone-record-script-btn'),
+          icon: AppIcons.workflow,
+          tint: 2,
+          title: '从近期审计日志录制脚本',
+          subtitle: hasRecordable
+              ? '将最近成功的操控步骤整理保存为一键回放脚本'
+              : '请先在对话中执行至少一次 phone_* 操控后再录制',
+          onTap: !hasRecordable
+              ? () => showBriefNotice(context, '暂无可录制的近期操控记录')
+              : () => unawaited(_recordFromAudit(context, ref)),
+        ),
+        for (final script in scriptsState.scripts)
+          SettingsTile(
+            icon: AppIcons.play,
+            tint: 0,
+            title: script.name,
+            subtitle:
+                '${script.steps.length} 步 · ${script.description.isNotEmpty ? script.description : script.steps.map((s) => s.tool).join(' → ')}',
+            chevron: false,
+            trailing: Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                FilledButton.tonal(
+                  onPressed: () async {
+                    final prompt = script.buildReplayPrompt();
+                    await ref
+                        .read(phoneScriptsProvider.notifier)
+                        .markReplayed(script.id);
+                    ref
+                        .read(petSettingsProvider.notifier)
+                        .setPendingPrefill(prompt);
+                    if (context.mounted) {
+                      showBriefNotice(
+                        context,
+                        '已将脚本「${script.name}」回放指令填入对话输入框',
+                      );
+                      Navigator.of(context).popUntil((r) => r.isFirst);
+                    }
+                  },
+                  child: const Text('回放'),
+                ),
+                IconButton(
+                  icon: const Icon(AppIcons.delete, size: 18),
+                  tooltip: '删除脚本',
+                  onPressed: () => unawaited(
+                    ref
+                        .read(phoneScriptsProvider.notifier)
+                        .deleteScript(script.id),
+                  ),
+                ),
+              ],
+            ),
+          ),
+        if (scriptsState.scripts.isEmpty)
+          Padding(
+            padding: const EdgeInsets.fromLTRB(16, 4, 16, 14),
+            child: Text(
+              '尚未保存操作脚本。',
+              style: theme.textTheme.bodySmall?.copyWith(
+                color: dsh.textTertiary,
+              ),
+            ),
+          ),
+      ],
+    );
+  }
+
+  Future<void> _recordFromAudit(BuildContext context, WidgetRef ref) async {
+    final nameCtrl = TextEditingController(text: '常用操控脚本');
+    final name = await showAppSheet<String>(
+      context,
+      isScrollControlled: true,
+      builder: (sheetCtx) => SafeArea(
+        top: false,
+        child: Padding(
+          padding: EdgeInsets.fromLTRB(
+            20,
+            14,
+            20,
+            MediaQuery.viewInsetsOf(sheetCtx).bottom + 18,
+          ),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              Text(
+                '保存为可回放脚本',
+                style: Theme.of(sheetCtx).textTheme.titleMedium?.copyWith(
+                  fontWeight: FontWeight.w700,
+                ),
+              ),
+              const SizedBox(height: 12),
+              TextField(
+                controller: nameCtrl,
+                decoration: const InputDecoration(labelText: '脚本名称'),
+              ),
+              const SizedBox(height: 14),
+              FilledButton(
+                onPressed: () =>
+                    Navigator.of(sheetCtx).pop(nameCtrl.text.trim()),
+                child: const Text('保存脚本'),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+    nameCtrl.dispose();
+    if (name == null) return;
+    final saved = await ref
+        .read(phoneScriptsProvider.notifier)
+        .saveFromAuditLog(name: name, entries: auditLog);
+    if (context.mounted && saved != null) {
+      showBriefNotice(
+        context,
+        '已录制脚本「${saved.name}」（共 ${saved.steps.length} 步）',
+      );
+    }
   }
 }

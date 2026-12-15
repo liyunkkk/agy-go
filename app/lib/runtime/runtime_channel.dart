@@ -106,6 +106,14 @@ class RuntimeChannel {
     }
   }
 
+  Future<void> setRuntimeMode(String mode) async {
+    try {
+      await _methods.invokeMethod<void>('setRuntimeMode', {'mode': mode});
+    } on MissingPluginException {
+      // Non-Android desktop/test environments.
+    }
+  }
+
   Future<void> setPreferProot(bool enabled) async {
     try {
       await _methods.invokeMethod<void>('setPreferProot', {'enabled': enabled});
@@ -201,6 +209,103 @@ class RuntimeChannel {
     }
   }
 
+  Future<SafMountInfo?> pickSafDirectory() async {
+    try {
+      final raw = await _methods.invokeMethod<Map<Object?, Object?>>(
+        'pickSafDirectory',
+      );
+      if (raw == null) return null;
+      return SafMountInfo.fromMap(raw);
+    } on MissingPluginException {
+      return null;
+    }
+  }
+
+  Future<List<SafMountInfo>> listSafMounts() async {
+    try {
+      final raw = await _methods.invokeMethod<List<Object?>>('listSafMounts');
+      if (raw == null) return const [];
+      return [
+        for (final item in raw)
+          if (item is Map) SafMountInfo.fromMap(item),
+      ];
+    } on MissingPluginException {
+      return const [];
+    }
+  }
+
+  Future<bool> removeSafMount(String id) async {
+    try {
+      return await _methods.invokeMethod<bool>('removeSafMount', {'id': id}) ??
+          false;
+    } on MissingPluginException {
+      return false;
+    }
+  }
+
+  Future<({int port, String token})?> ensureSafBridge() async {
+    try {
+      final raw = await _methods.invokeMethod<Map<Object?, Object?>>(
+        'ensureSafBridge',
+      );
+      final port = (raw?['port'] as num?)?.toInt();
+      final token = raw?['token'] as String?;
+      if (port == null || port <= 0 || token == null || token.isEmpty) {
+        return null;
+      }
+      return (port: port, token: token);
+    } on MissingPluginException {
+      return null;
+    }
+  }
+
+  Future<List<Map<String, Object?>>> safList(String path) async {
+    final raw = await _methods.invokeMethod<List<Object?>>(
+      'safList',
+      {'path': path},
+    );
+    if (raw == null) return const [];
+    return [
+      for (final item in raw)
+        if (item is Map)
+          {
+            for (final e in item.entries)
+              if (e.key is String) e.key! as String: e.value,
+          },
+    ];
+  }
+
+  Future<Uint8List> safReadBytes(
+    String path, {
+    int maxBytes = 4 * 1024 * 1024,
+  }) async {
+    final raw = await _methods.invokeMethod<Uint8List>(
+      'safReadBytes',
+      {'path': path, 'maxBytes': maxBytes},
+    );
+    return raw ?? Uint8List(0);
+  }
+
+  Future<void> safWriteBytes(String path, Uint8List bytes) async {
+    await _methods.invokeMethod<void>(
+      'safWriteBytes',
+      {'path': path, 'bytes': bytes},
+    );
+  }
+
+  Future<String> safMkdir(String parentPath, String name) async {
+    final created = await _methods.invokeMethod<String>(
+      'safMkdir',
+      {'parentPath': parentPath, 'name': name},
+    );
+    return created ??
+        (parentPath.endsWith('/') ? '$parentPath$name' : '$parentPath/$name');
+  }
+
+  Future<void> safDelete(String path) async {
+    await _methods.invokeMethod<void>('safDelete', {'path': path});
+  }
+
   Future<void> startOAuthLogin() async {
     await _methods.invokeMethod<void>('startOAuthLogin');
   }
@@ -212,6 +317,27 @@ class RuntimeChannel {
   Future<Map<String, Object?>> fetchQuota() async {
     try {
       final raw = await _methods.invokeMethod<Map<Object?, Object?>>('fetchQuota');
+      if (raw == null) return const {};
+      return {
+        for (final entry in raw.entries)
+          if (entry.key is String) entry.key! as String: entry.value,
+      };
+    } on MissingPluginException {
+      return const {'unsupported': true};
+    }
+  }
+
+  /// Executes a vetted `agy plugin <args...>` subcommand through the active
+  /// Android runtime backend (Appine, PRoot, or Native Bionic).
+  Future<Map<String, Object?>> runPluginCommand(
+    List<String> args, {
+    int timeoutSeconds = 120,
+  }) async {
+    try {
+      final raw = await _methods.invokeMethod<Map<Object?, Object?>>(
+        'runPluginCommand',
+        {'args': args, 'timeoutSeconds': timeoutSeconds},
+      );
       if (raw == null) return const {};
       return {
         for (final entry in raw.entries)
@@ -276,6 +402,64 @@ class RuntimeChannel {
       };
     } on MissingPluginException {
       return const {'unsupported': true, 'cleanedCount': 0};
+    }
+  }
+
+  Future<Map<String, Object?>> runScheduledPrompt({
+    required String taskId,
+    required String name,
+    required String prompt,
+    required String workspacePath,
+    required String permission,
+  }) async {
+    try {
+      final raw = await _methods.invokeMethod<Map<Object?, Object?>>(
+        'runScheduledPrompt',
+        {
+          'taskId': taskId,
+          'name': name,
+          'prompt': prompt,
+          'workspacePath': workspacePath,
+          'permission': permission,
+        },
+      );
+      if (raw == null) return const {'ok': false, 'error': 'empty response'};
+      return {
+        for (final entry in raw.entries)
+          if (entry.key is String) entry.key! as String: entry.value,
+      };
+    } on MissingPluginException {
+      return const {
+        'ok': false,
+        'error': '仅在 Android 设备的本机引擎上支持定时任务执行',
+      };
+    }
+  }
+
+  Future<void> syncSchedules(List<Map<String, Object?>> tasks) async {
+    try {
+      await _methods.invokeMethod<void>('syncSchedules', {'tasks': tasks});
+    } on MissingPluginException {
+      // Non-Android desktop/test environments.
+    }
+  }
+
+  Future<List<Map<String, Object?>>> takeScheduleRunLogs() async {
+    try {
+      final raw = await _methods.invokeMethod<List<Object?>>(
+        'takeScheduleRunLogs',
+      );
+      if (raw == null) return const [];
+      return [
+        for (final item in raw)
+          if (item is Map)
+            {
+              for (final e in item.entries)
+                if (e.key is String) e.key! as String: e.value,
+            },
+      ];
+    } on MissingPluginException {
+      return const [];
     }
   }
 

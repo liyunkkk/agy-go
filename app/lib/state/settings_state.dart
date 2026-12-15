@@ -1,9 +1,12 @@
 import 'dart:async';
+import 'dart:convert';
 
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:shared_preferences/shared_preferences.dart';
+
+import '../ui/theme/wallpaper_palette.dart';
 
 /// Accent palette identifiers matching DSH Go's six OKLCH presets.
 enum AppAccentId {
@@ -22,6 +25,21 @@ enum AppAccentId {
     'amber' => AppAccentId.amber,
     'graphite' || 'slate' => AppAccentId.graphite,
     _ => AppAccentId.mist,
+  };
+}
+
+/// Canonicalizes persisted or legacy launcher icon IDs onto the active 6-icon
+/// Metrolist-inspired catalog.
+String normalizeLauncherIconId(String? raw) {
+  final id = (raw ?? '').trim().toLowerCase();
+  return switch (id) {
+    'default' => 'default',
+    'mallow' || 'pet' => 'mallow',
+    'gradient_dark' || 'aurora' => 'gradient_dark',
+    'gradient_light' => 'gradient_light',
+    'zenith_dark' || 'obsidian' => 'zenith_dark',
+    'zenith_light' => 'zenith_light',
+    _ => 'default',
   };
 }
 
@@ -98,9 +116,11 @@ enum LocalRuntimeMode {
       'Android 原生 Bionic 免 Root 极简备用模式，启动最快、最省电',
   };
 
+  bool get isLinuxContainer => this == LocalRuntimeMode.droidspaces;
+
   static LocalRuntimeMode parse(String? raw) => switch (raw?.trim().toLowerCase()) {
     'native_bionic' || 'native' => LocalRuntimeMode.nativeBionic,
-    'droidspaces' || 'proot' => LocalRuntimeMode.droidspaces,
+    'droidspaces' || 'proot' || 'appine' => LocalRuntimeMode.droidspaces,
     _ => LocalRuntimeMode.droidspaces,
   };
 }
@@ -222,11 +242,107 @@ enum AgyQueuedMessageBehavior {
           : AgyQueuedMessageBehavior.queue;
 }
 
+/// Controls visibility of optional modules in Slim Mode ("精简模式").
+@immutable
+class SlimModeConfig {
+  const SlimModeConfig({
+    this.showPhoneControl = true,
+    this.showPet = true,
+    this.showSsh = true,
+    this.showSchedules = true,
+    this.showTerminal = true,
+    this.showHeatmap = true,
+  });
+
+  static const minimal = SlimModeConfig(
+    showPhoneControl: false,
+    showPet: false,
+    showSsh: false,
+    showSchedules: false,
+    showTerminal: false,
+    showHeatmap: false,
+  );
+
+  final bool showPhoneControl;
+  final bool showPet;
+  final bool showSsh;
+  final bool showSchedules;
+  final bool showTerminal;
+  final bool showHeatmap;
+
+  int get hiddenCount => [
+    showPhoneControl,
+    showPet,
+    showSsh,
+    showSchedules,
+    showTerminal,
+    showHeatmap,
+  ].where((v) => !v).length;
+
+  SlimModeConfig copyWith({
+    bool? showPhoneControl,
+    bool? showPet,
+    bool? showSsh,
+    bool? showSchedules,
+    bool? showTerminal,
+    bool? showHeatmap,
+  }) => SlimModeConfig(
+    showPhoneControl: showPhoneControl ?? this.showPhoneControl,
+    showPet: showPet ?? this.showPet,
+    showSsh: showSsh ?? this.showSsh,
+    showSchedules: showSchedules ?? this.showSchedules,
+    showTerminal: showTerminal ?? this.showTerminal,
+    showHeatmap: showHeatmap ?? this.showHeatmap,
+  );
+
+  Map<String, Object?> toJson() => {
+    'showPhoneControl': showPhoneControl,
+    'showPet': showPet,
+    'showSsh': showSsh,
+    'showSchedules': showSchedules,
+    'showTerminal': showTerminal,
+    'showHeatmap': showHeatmap,
+  };
+
+  factory SlimModeConfig.fromJson(Map<String, Object?> map) => SlimModeConfig(
+    showPhoneControl: map['showPhoneControl'] as bool? ?? true,
+    showPet: map['showPet'] as bool? ?? true,
+    showSsh: map['showSsh'] as bool? ?? true,
+    showSchedules: map['showSchedules'] as bool? ?? true,
+    showTerminal: map['showTerminal'] as bool? ?? true,
+    showHeatmap: map['showHeatmap'] as bool? ?? true,
+  );
+
+  @override
+  bool operator ==(Object other) =>
+      other is SlimModeConfig &&
+      other.showPhoneControl == showPhoneControl &&
+      other.showPet == showPet &&
+      other.showSsh == showSsh &&
+      other.showSchedules == showSchedules &&
+      other.showTerminal == showTerminal &&
+      other.showHeatmap == showHeatmap;
+
+  @override
+  int get hashCode => Object.hash(
+    showPhoneControl,
+    showPet,
+    showSsh,
+    showSchedules,
+    showTerminal,
+    showHeatmap,
+  );
+}
+
 class AppSettings {
   const AppSettings({
     this.loaded = false,
     this.themeMode = ThemeMode.system,
     this.accent = AppAccentId.mist,
+    this.customAccentColor,
+    this.wallpaperDynamicColor = false,
+    this.launcherIcon = 'default',
+    this.slimMode = const SlimModeConfig(),
     this.glassStyle = GlassMaterialStyle.liquid,
     this.glassTransparency = 1.0,
     this.liquidDispersion = false,
@@ -258,6 +374,9 @@ class AppSettings {
     this.notifyOnApproval = true,
     this.liveActivityEnabled = true,
     this.keepScreenOnWhileRunning = true,
+    this.keepCpuAwakeWhileEngineRunning = false,
+    this.silentAudioAntiFreeze = false,
+    this.autoShizukuKeepAlive = false,
     this.wallpaperPath,
     this.wallpaperOpacity = 0.22,
     this.quickPanelSwipe = true,
@@ -268,6 +387,10 @@ class AppSettings {
   final bool loaded;
   final ThemeMode themeMode;
   final AppAccentId accent;
+  final int? customAccentColor;
+  final bool wallpaperDynamicColor;
+  final String launcherIcon;
+  final SlimModeConfig slimMode;
   final GlassMaterialStyle glassStyle;
   final double glassTransparency; // 0.0 (milky frosted) .. 1.0 (crystal clear)
   final bool liquidDispersion;
@@ -299,6 +422,9 @@ class AppSettings {
   final bool notifyOnApproval;
   final bool liveActivityEnabled;
   final bool keepScreenOnWhileRunning;
+  final bool keepCpuAwakeWhileEngineRunning;
+  final bool silentAudioAntiFreeze;
+  final bool autoShizukuKeepAlive;
   final String? wallpaperPath;
   final double wallpaperOpacity;
   final bool quickPanelSwipe;
@@ -324,6 +450,10 @@ class AppSettings {
     bool? loaded,
     ThemeMode? themeMode,
     AppAccentId? accent,
+    int? Function()? customAccentColor,
+    bool? wallpaperDynamicColor,
+    String? launcherIcon,
+    SlimModeConfig? slimMode,
     GlassMaterialStyle? glassStyle,
     bool? glassBlur,
     double? glassTransparency,
@@ -356,6 +486,9 @@ class AppSettings {
     bool? notifyOnApproval,
     bool? liveActivityEnabled,
     bool? keepScreenOnWhileRunning,
+    bool? keepCpuAwakeWhileEngineRunning,
+    bool? silentAudioAntiFreeze,
+    bool? autoShizukuKeepAlive,
     String? Function()? wallpaperPath,
     double? wallpaperOpacity,
     bool? quickPanelSwipe,
@@ -365,6 +498,12 @@ class AppSettings {
     loaded: loaded ?? this.loaded,
     themeMode: themeMode ?? this.themeMode,
     accent: accent ?? this.accent,
+    customAccentColor: customAccentColor == null
+        ? this.customAccentColor
+        : customAccentColor(),
+    wallpaperDynamicColor: wallpaperDynamicColor ?? this.wallpaperDynamicColor,
+    launcherIcon: launcherIcon ?? this.launcherIcon,
+    slimMode: slimMode ?? this.slimMode,
     glassStyle: glassStyle ??
         (glassBlur == null
             ? this.glassStyle
@@ -406,6 +545,10 @@ class AppSettings {
     liveActivityEnabled: liveActivityEnabled ?? this.liveActivityEnabled,
     keepScreenOnWhileRunning:
         keepScreenOnWhileRunning ?? this.keepScreenOnWhileRunning,
+    keepCpuAwakeWhileEngineRunning:
+        keepCpuAwakeWhileEngineRunning ?? this.keepCpuAwakeWhileEngineRunning,
+    silentAudioAntiFreeze: silentAudioAntiFreeze ?? this.silentAudioAntiFreeze,
+    autoShizukuKeepAlive: autoShizukuKeepAlive ?? this.autoShizukuKeepAlive,
     wallpaperPath: wallpaperPath == null ? this.wallpaperPath : wallpaperPath(),
     wallpaperOpacity: wallpaperOpacity ?? this.wallpaperOpacity,
     quickPanelSwipe: quickPanelSwipe ?? this.quickPanelSwipe,
@@ -425,6 +568,10 @@ final secureStorageProvider = Provider<FlutterSecureStorage>(
 class SettingsController extends Notifier<AppSettings> {
   static const _kThemeMode = 'agy.themeMode';
   static const _kAccent = 'agy.accent';
+  static const _kCustomAccent = 'agy.customAccentColor';
+  static const _kWallpaperDynamicColor = 'agy.wallpaperDynamicColor';
+  static const _kLauncherIcon = 'agy.launcherIcon';
+  static const _kSlimMode = 'agy.slimMode';
   static const _kGlassBlur = 'agy.glassBlur';
   static const _kGlassStyle = 'agy.glassStyle';
   static const _kGlassTransparency = 'agy.glassTransparency';
@@ -457,6 +604,9 @@ class SettingsController extends Notifier<AppSettings> {
   static const _kNotifyApproval = 'agy.notifyOnApproval';
   static const _kLiveActivity = 'agy.liveActivityEnabled';
   static const _kKeepScreenOn = 'agy.keepScreenOnWhileRunning';
+  static const _kKeepCpuAwake = 'agy.keepCpuAwakeWhileEngineRunning';
+  static const _kSilentAudioAntiFreeze = 'agy.silentAudioAntiFreeze';
+  static const _kAutoShizukuKeepAlive = 'agy.autoShizukuKeepAlive';
   static const _kWallpaperPath = 'agy.wallpaperPath';
   static const _kWallpaperOpacity = 'agy.wallpaperOpacity';
   static const _kQuickPanelSwipe = 'agy.quickPanelSwipe';
@@ -499,11 +649,28 @@ class SettingsController extends Notifier<AppSettings> {
         fallbackBlur: legacyGlassBlur,
       );
 
+      var slimMode = const SlimModeConfig();
+      final rawSlim = prefs.getString(_kSlimMode);
+      if (rawSlim != null && rawSlim.isNotEmpty) {
+        try {
+          final decoded = jsonDecode(rawSlim);
+          if (decoded is Map) {
+            slimMode = SlimModeConfig.fromJson(
+              decoded.map((k, v) => MapEntry(k.toString(), v)),
+            );
+          }
+        } catch (_) {}
+      }
+
       if (!ref.mounted) return;
       state = AppSettings(
         loaded: true,
         themeMode: themeMode,
         accent: AppAccentId.parse(prefs.getString(_kAccent)),
+        customAccentColor: prefs.getInt(_kCustomAccent),
+        wallpaperDynamicColor: prefs.getBool(_kWallpaperDynamicColor) ?? false,
+        launcherIcon: normalizeLauncherIconId(prefs.getString(_kLauncherIcon)),
+        slimMode: slimMode,
         glassStyle: glassStyle,
         glassTransparency: (prefs.getDouble(_kGlassTransparency) ?? 1.0).clamp(
           0.0,
@@ -553,6 +720,9 @@ class SettingsController extends Notifier<AppSettings> {
         notifyOnApproval: prefs.getBool(_kNotifyApproval) ?? true,
         liveActivityEnabled: prefs.getBool(_kLiveActivity) ?? true,
         keepScreenOnWhileRunning: prefs.getBool(_kKeepScreenOn) ?? true,
+        keepCpuAwakeWhileEngineRunning: prefs.getBool(_kKeepCpuAwake) ?? false,
+        silentAudioAntiFreeze: prefs.getBool(_kSilentAudioAntiFreeze) ?? false,
+        autoShizukuKeepAlive: prefs.getBool(_kAutoShizukuKeepAlive) ?? false,
         wallpaperPath: prefs.getString(_kWallpaperPath),
         wallpaperOpacity: (prefs.getDouble(_kWallpaperOpacity) ?? 0.22).clamp(
           0.08,
@@ -581,9 +751,79 @@ class SettingsController extends Notifier<AppSettings> {
   }
 
   Future<void> setAccent(AppAccentId accent) async {
-    state = state.copyWith(accent: accent);
+    state = state.copyWith(
+      accent: accent,
+      customAccentColor: () => null,
+      wallpaperDynamicColor: false,
+    );
     final prefs = await SharedPreferences.getInstance();
     await prefs.setString(_kAccent, accent.name);
+    await prefs.remove(_kCustomAccent);
+    await prefs.setBool(_kWallpaperDynamicColor, false);
+  }
+
+  Future<void> setCustomAccentColor(
+    int? argb, {
+    bool fromWallpaper = false,
+  }) async {
+    state = state.copyWith(
+      customAccentColor: () => argb,
+      wallpaperDynamicColor: fromWallpaper,
+    );
+    final prefs = await SharedPreferences.getInstance();
+    if (argb == null) {
+      await prefs.remove(_kCustomAccent);
+    } else {
+      await prefs.setInt(_kCustomAccent, argb);
+    }
+    await prefs.setBool(_kWallpaperDynamicColor, fromWallpaper);
+  }
+
+  Future<bool> setWallpaperDynamicColor(bool enabled) async {
+    final prefs = await SharedPreferences.getInstance();
+    if (!enabled) {
+      state = state.copyWith(
+        wallpaperDynamicColor: false,
+        customAccentColor: () => null,
+      );
+      await prefs.setBool(_kWallpaperDynamicColor, false);
+      await prefs.remove(_kCustomAccent);
+      return true;
+    }
+    final path = state.wallpaperPath;
+    if (path == null || path.isEmpty) {
+      state = state.copyWith(wallpaperDynamicColor: true);
+      await prefs.setBool(_kWallpaperDynamicColor, true);
+      return false;
+    }
+    final extracted = await extractDominantColorFromFile(path);
+    if (!ref.mounted) return false;
+    if (extracted != null) {
+      final argb = extracted.toARGB32();
+      state = state.copyWith(
+        wallpaperDynamicColor: true,
+        customAccentColor: () => argb,
+      );
+      await prefs.setBool(_kWallpaperDynamicColor, true);
+      await prefs.setInt(_kCustomAccent, argb);
+      return true;
+    }
+    state = state.copyWith(wallpaperDynamicColor: true);
+    await prefs.setBool(_kWallpaperDynamicColor, true);
+    return false;
+  }
+
+  Future<void> setLauncherIcon(String iconId) async {
+    final normalized = normalizeLauncherIconId(iconId);
+    state = state.copyWith(launcherIcon: normalized);
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setString(_kLauncherIcon, normalized);
+  }
+
+  Future<void> setSlimMode(SlimModeConfig config) async {
+    state = state.copyWith(slimMode: config);
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setString(_kSlimMode, jsonEncode(config.toJson()));
   }
 
   Future<void> setGlassStyle(GlassMaterialStyle style) async {
@@ -795,13 +1035,44 @@ class SettingsController extends Notifier<AppSettings> {
     await prefs.setBool(_kKeepScreenOn, enabled);
   }
 
-  Future<void> setWallpaperPath(String? path) async {
-    state = state.copyWith(wallpaperPath: () => path);
+  Future<void> setKeepCpuAwakeWhileEngineRunning(bool enabled) async {
+    state = state.copyWith(keepCpuAwakeWhileEngineRunning: enabled);
     final prefs = await SharedPreferences.getInstance();
-    if (path == null || path.isEmpty) {
+    await prefs.setBool(_kKeepCpuAwake, enabled);
+  }
+
+  Future<void> setSilentAudioAntiFreeze(bool enabled) async {
+    state = state.copyWith(silentAudioAntiFreeze: enabled);
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setBool(_kSilentAudioAntiFreeze, enabled);
+  }
+
+  Future<void> setAutoShizukuKeepAlive(bool enabled) async {
+    state = state.copyWith(autoShizukuKeepAlive: enabled);
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setBool(_kAutoShizukuKeepAlive, enabled);
+  }
+
+  Future<void> setWallpaperPath(String? path) async {
+    final clean = (path == null || path.isEmpty) ? null : path;
+    state = state.copyWith(wallpaperPath: () => clean);
+    final prefs = await SharedPreferences.getInstance();
+    if (clean == null) {
       await prefs.remove(_kWallpaperPath);
+      if (state.wallpaperDynamicColor) {
+        state = state.copyWith(customAccentColor: () => null);
+        await prefs.remove(_kCustomAccent);
+      }
     } else {
-      await prefs.setString(_kWallpaperPath, path);
+      await prefs.setString(_kWallpaperPath, clean);
+      if (state.wallpaperDynamicColor) {
+        final extracted = await extractDominantColorFromFile(clean);
+        if (ref.mounted && extracted != null) {
+          final argb = extracted.toARGB32();
+          state = state.copyWith(customAccentColor: () => argb);
+          await prefs.setInt(_kCustomAccent, argb);
+        }
+      }
     }
   }
 

@@ -167,7 +167,12 @@ class _ComposerBarState extends ConsumerState<ComposerBar> {
       setState(() => _mentionLoading = true);
     }
     unawaited(
-      scanWorkspaceMentionCandidates(targetRoot)
+      scanWorkspaceMentionCandidates(
+        targetRoot,
+        listSaf: isSafGuestPath(targetRoot)
+            ? (p) => ref.read(workspaceProvider.notifier).listEntries(p)
+            : null,
+      )
           .catchError((_) => const <MentionCandidate>[])
           .then((items) {
             if (!mounted || _mentionScanSeq != seq) return;

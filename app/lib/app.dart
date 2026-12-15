@@ -14,21 +14,136 @@ import 'state/pet_state.dart';
 import 'state/phone_state.dart';
 import 'state/runtime_state.dart';
 import 'state/settings_state.dart';
+import 'state/system_state.dart';
 import 'ui/common/side_insets.dart';
 import 'ui/launch/launch_overlay.dart';
 import 'ui/shell/home_shell.dart';
 import 'ui/theme/theme.dart';
 
-final _backgroundKeepAliveNeededProvider = Provider<bool>((ref) {
-  final chatBusy = ref.watch(
+const _appSystemChannel = MethodChannel('agy/system');
+
+/// Headless Riverpod bridge syncing active-turn / background keep-alive options
+/// to native `AgyService` via `ref.listen`, so background transitions and turns
+/// triggered from the floating pet fire immediately without waiting for UI VSync.
+final backgroundKeepAliveBridgeProvider = Provider<void>((ref) {
+  ({
+    bool active,
+    bool keepEngineAwake,
+    bool silentAudioAntiFreeze,
+    bool inBackground,
+  })? lastSent;
+
+  void push(
+    ({
+      bool active,
+      bool keepEngineAwake,
+      bool silentAudioAntiFreeze,
+      bool inBackground,
+    }) next,
+  ) {
+    if (lastSent == next) return;
+    lastSent = next;
+    unawaited(
+      _appSystemChannel
+          .invokeMethod<bool>('setBackgroundKeepAlive', {
+            'active': next.active,
+            'keepEngineAwake': next.keepEngineAwake,
+            'silentAudioAntiFreeze': next.silentAudioAntiFreeze,
+            'inBackground': next.inBackground,
+          })
+          .catchError((_) => false),
+    );
+  }
+
+  ({
+    bool active,
+    bool keepEngineAwake,
+    bool silentAudioAntiFreeze,
+    bool inBackground,
+  }) snapshot() {
+    final chatBusy = ref.read(
+      chatProvider.select((c) => c.hasAnyRunningSession),
+    );
+    final vdisp = ref.read(
+      phoneControlProvider.select(
+        (p) => p.enabled && p.virtualDisplays.isNotEmpty,
+      ),
+    );
+    final fg = ref.read(appForegroundProvider);
+    final s = ref.read(settingsProvider);
+    return (
+      active: chatBusy || vdisp,
+      keepEngineAwake: s.keepCpuAwakeWhileEngineRunning,
+      silentAudioAntiFreeze: s.silentAudioAntiFreeze,
+      inBackground: !fg,
+    );
+  }
+
+  ref.listen<bool>(
     chatProvider.select((c) => c.hasAnyRunningSession),
+    (_, _) => push(snapshot()),
   );
-  final virtualDisplayActive = ref.watch(
+  ref.listen<bool>(
     phoneControlProvider.select(
       (p) => p.enabled && p.virtualDisplays.isNotEmpty,
     ),
+    (_, _) => push(snapshot()),
   );
-  return chatBusy || virtualDisplayActive;
+  ref.listen<bool>(appForegroundProvider, (_, _) => push(snapshot()));
+  ref.listen<(bool, bool)>(
+    settingsProvider.select(
+      (s) => (s.keepCpuAwakeWhileEngineRunning, s.silentAudioAntiFreeze),
+    ),
+    (_, _) => push(snapshot()),
+  );
+
+  push(snapshot());
+
+  ref.onDispose(() {
+    if (lastSent?.active == true || lastSent?.silentAudioAntiFreeze == true) {
+      unawaited(
+        _appSystemChannel
+            .invokeMethod<bool>('setBackgroundKeepAlive', {
+              'active': false,
+              'silentAudioAntiFreeze': false,
+              'inBackground': false,
+            })
+            .catchError((_) => false),
+      );
+    }
+  });
+});
+
+/// Automatically reapplies Shizuku deep keep-alive once per app run when the user
+/// opted into auto-renewal and Shizuku becomes ready (e.g. after a device reboot).
+final autoShizukuKeepAliveBridgeProvider = Provider<void>((ref) {
+  var appliedThisSession = false;
+
+  void maybeApply() {
+    if (appliedThisSession) return;
+    final settings = ref.read(settingsProvider);
+    if (!settings.loaded || !settings.autoShizukuKeepAlive) return;
+    final phone = ref.read(phoneControlProvider);
+    if (!phone.shizukuRunning || !phone.shizukuPermissionGranted) return;
+    appliedThisSession = true;
+    unawaited(
+      ref
+          .read(systemToolsProvider.notifier)
+          .applyShizukuKeepAlive(disablePhantomProcKiller: true),
+    );
+  }
+
+  ref.listen<(bool, bool)>(
+    settingsProvider.select((s) => (s.loaded, s.autoShizukuKeepAlive)),
+    (_, _) => maybeApply(),
+  );
+  ref.listen<(bool, bool)>(
+    phoneControlProvider.select(
+      (p) => (p.shizukuRunning, p.shizukuPermissionGranted),
+    ),
+    (_, _) => maybeApply(),
+  );
+  maybeApply();
 });
 
 class AgyGoApp extends ConsumerStatefulWidget {
@@ -50,7 +165,7 @@ class AgyGoApp extends ConsumerStatefulWidget {
 
 class _AgyGoAppState extends ConsumerState<AgyGoApp>
     with WidgetsBindingObserver {
-  static const _systemChannel = MethodChannel('agy/system');
+  static const _systemChannel = _appSystemChannel;
 
   AppAccent? _accent;
   GlassMaterialStyle? _glassStyle;
@@ -61,8 +176,6 @@ class _AgyGoAppState extends ConsumerState<AgyGoApp>
   bool? _fluid;
   bool? _hideStatusBar;
   bool? _keepScreenOn;
-  bool? _bgKeepAlive;
-  ProviderSubscription<bool>? _keepAliveSub;
   late ThemeData _light;
   late ThemeData _dark;
   bool _settled = false;
@@ -95,13 +208,6 @@ class _AgyGoAppState extends ConsumerState<AgyGoApp>
             .catchError((_) => false),
       );
     }
-    if (_bgKeepAlive == true) {
-      unawaited(
-        _systemChannel
-            .invokeMethod<bool>('setBackgroundKeepAlive', {'active': false})
-            .catchError((_) => false),
-      );
-    }
     WidgetsBinding.instance.removeObserver(this);
     super.dispose();
   }
@@ -114,6 +220,7 @@ class _AgyGoAppState extends ConsumerState<AgyGoApp>
       ref.invalidate(liveActivityStatusProvider);
       unawaited(ref.read(phoneControlProvider.notifier).refresh());
       unawaited(ref.read(petSettingsProvider.notifier).refreshPermission());
+      unawaited(ref.read(systemToolsProvider.notifier).refreshDeviceInfo());
       // Recover cleanly if Android froze the loopback socket or killed the runtime while backgrounded.
       final rt = ref.read(localRuntimeProvider);
       final conn = ref.read(activeConnectionProvider);
@@ -152,16 +259,6 @@ class _AgyGoAppState extends ConsumerState<AgyGoApp>
     unawaited(
       _systemChannel
           .invokeMethod<bool>('setKeepScreenOn', {'enabled': enabled})
-          .catchError((_) => false),
-    );
-  }
-
-  void _syncBackgroundKeepAlive(bool active) {
-    if (_bgKeepAlive == active) return;
-    _bgKeepAlive = active;
-    unawaited(
-      _systemChannel
-          .invokeMethod<bool>('setBackgroundKeepAlive', {'active': active})
           .catchError((_) => false),
     );
   }
@@ -224,6 +321,8 @@ class _AgyGoAppState extends ConsumerState<AgyGoApp>
   Widget build(BuildContext context) {
     ref.watch(liveActivityBridgeProvider);
     ref.watch(petOverlayBridgeProvider);
+    ref.watch(backgroundKeepAliveBridgeProvider);
+    ref.watch(autoShizukuKeepAliveBridgeProvider);
     final settings = ref.watch(settingsProvider);
     final foreground = ref.watch(appForegroundProvider);
     final chatBusy = ref.watch(
@@ -241,7 +340,14 @@ class _AgyGoAppState extends ConsumerState<AgyGoApp>
       settings.keepScreenOnWhileRunning && foreground && chatBusy,
     );
     _ensureThemes(
-      accent: AppAccent.fromId(settings.accent),
+      accent: settings.customAccentColor != null
+          ? AppAccent.fromSeedColor(
+              Color(settings.customAccentColor!),
+              id: settings.wallpaperDynamicColor ? 'wallpaper' : 'custom',
+              label: settings.wallpaperDynamicColor ? '壁纸取色' : '自定义',
+              labelEn: settings.wallpaperDynamicColor ? 'Wallpaper' : 'Custom',
+            )
+          : AppAccent.fromId(settings.accent),
       glassStyle: settings.glassStyle,
       glassTransparency: settings.glassTransparency,
       liquidDispersion: settings.liquidDispersion,

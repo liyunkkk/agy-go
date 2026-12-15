@@ -5,6 +5,7 @@ import 'dart:async';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_ui/material_ui.dart';
 
+import '../../l10n/app_strings.dart';
 import '../../state/chat_state.dart';
 import '../../state/connection_state.dart';
 import '../../state/hosts_state.dart';
@@ -47,6 +48,8 @@ class QuickPanel extends ConsumerWidget {
     DrawerDestination.files,
     DrawerDestination.remote,
     DrawerDestination.terminal,
+    DrawerDestination.schedules,
+    DrawerDestination.heatmap,
     DrawerDestination.phone,
     DrawerDestination.share,
     DrawerDestination.keepAlive,
@@ -273,7 +276,18 @@ class QuickPanel extends ConsumerWidget {
                       ),
                     ),
                   ),
-                  for (final destination in _defaultItems)
+                  for (final destination in _defaultItems.where((d) {
+                    final slim = settings.slimMode;
+                    return switch (d) {
+                      DrawerDestination.remote => slim.showSsh,
+                      DrawerDestination.terminal => slim.showTerminal,
+                      DrawerDestination.schedules => slim.showSchedules,
+                      DrawerDestination.heatmap => slim.showHeatmap,
+                      DrawerDestination.phone => slim.showPhoneControl,
+                      DrawerDestination.pet => slim.showPet,
+                      _ => true,
+                    };
+                  }))
                     _QuickRow(
                       destination: destination,
                       onTap: () => onOpen(destination),
@@ -375,7 +389,7 @@ class _QuickRow extends StatelessWidget {
               const SizedBox(width: 12),
               Expanded(
                 child: Text(
-                  destination.label,
+                  destination.localizedLabel(AppStrings.of(context)),
                   maxLines: 1,
                   overflow: TextOverflow.ellipsis,
                   style: theme.textTheme.bodyLarge?.copyWith(

@@ -1,0 +1,23 @@
+# Pinned upstream versions for the Appine Debian 13 runtime backend.
+#
+# To upgrade Appine:
+#   ./runtime/upgrade-appine.sh <new-commit-or-tag>
+#
+# If upstream mthli/appine ever stops being maintained, fork it to your own
+# repository, point .gitmodules and APPINE_REPO below at your fork, and rebuild
+# via ./runtime/build-appine.sh. Zero online Appine services are used at runtime.
+
+APPINE_REPO=https://github.com/mthli/appine.git
+APPINE_VERSION=1.4.0
+APPINE_COMMIT=ad9590ed437327bf082b6b485eaff6f1478a40b3
+APPINE_LICENSE=AGPL-3.0-or-later
+APPINE_SUBMODULE_PATH=third_party/appine
+
+# Debian 13 ("trixie") arm64 reproducible rootfs from debuerreotype/docker-debian-artifacts.
+# Independent of Appine infrastructure; can also be bundled offline into APK assets
+# or served from a self-hosted mirror (override via AGY_APPINE_ROOTFS_URL or build-appine.sh).
+DEBIAN13_CODENAME=trixie
+DEBIAN13_COMMIT=e36653f9967231373aeba7cff2102fd004ac4f4a
+DEBIAN13_ROOTFS_URL=https://raw.githubusercontent.com/debuerreotype/docker-debian-artifacts/e36653f9967231373aeba7cff2102fd004ac4f4a/trixie/oci/blobs/rootfs.tar.gz
+DEBIAN13_ROOTFS_SHA256=dfb68c024d5cdf4872bb7f0be8d63874aa6d0b7a0050f1b06169573e34ea543a
+DEBIAN13_ROOTFS_BYTES=49776179

@@ -39,8 +39,31 @@ import 'delivered_files_card.dart';
 import 'diff_and_output_page.dart';
 import 'empty_state.dart';
 import 'permission_controls.dart';
+import 'subagent_panel.dart';
 import 'tool_call_card.dart';
 import 'tool_format.dart';
+import 'visual_cards/visual_card_view.dart';
+
+/// Formats a message timestamp concisely (`HH:mm` today, `MM-dd HH:mm` earlier;
+/// with seconds when [includeSeconds] is true).
+String formatChatTimestamp(
+  DateTime ts, {
+  DateTime? now,
+  bool includeSeconds = false,
+}) {
+  final local = ts.toLocal();
+  final refNow = (now ?? DateTime.now()).toLocal();
+  String two(int n) => n.toString().padLeft(2, '0');
+  final timePart = includeSeconds
+      ? '${two(local.hour)}:${two(local.minute)}:${two(local.second)}'
+      : '${two(local.hour)}:${two(local.minute)}';
+  final sameDay =
+      local.year == refNow.year &&
+      local.month == refNow.month &&
+      local.day == refNow.day;
+  if (sameDay) return timePart;
+  return '${two(local.month)}-${two(local.day)} $timePart';
+}
 
 class ChatList extends ConsumerWidget {
   const ChatList({
@@ -49,12 +72,16 @@ class ChatList extends ConsumerWidget {
     required this.onPickSuggestion,
     required this.onEditDraft,
     required this.bottomInset,
+    this.itemKeyFor,
+    this.highlightedItemId,
   });
 
   final ScrollController scrollController;
   final void Function(String prompt) onPickSuggestion;
   final void Function(String text) onEditDraft;
   final double bottomInset;
+  final GlobalKey Function(String itemId)? itemKeyFor;
+  final String? highlightedItemId;
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
@@ -100,8 +127,8 @@ class ChatList extends ConsumerWidget {
       if (!connected && hosts.active.isLocal) {
         if (st.phase == RuntimePhase.notInstalled ||
             (st.phase == RuntimePhase.error && st.installedVersion == null)) {
-          modeSelector = SizedBox(
-            width: 248,
+          modeSelector = ConstrainedBox(
+            constraints: const BoxConstraints(maxWidth: 336),
             child: SegmentedPill<LocalRuntimeMode>(
               selected: runtimeMode,
               onChanged: (mode) => unawaited(
@@ -212,12 +239,25 @@ class ChatList extends ConsumerWidget {
       itemCount: items.length,
       itemBuilder: (context, index) {
         final item = items[index];
+        final isHighlighted = highlightedItemId == item.id;
+        final scheme = Theme.of(context).colorScheme;
         return Center(
-          key: ValueKey(item.id),
+          key: itemKeyFor?.call(item.id) ?? ValueKey(item.id),
           child: ConstrainedBox(
             constraints: const BoxConstraints(maxWidth: AppSpace.readingWidth),
-            child: Padding(
-              padding: const EdgeInsets.only(bottom: 18),
+            child: AnimatedContainer(
+              duration: AppMotion.of(context, AppMotion.standard),
+              margin: const EdgeInsets.only(bottom: 18),
+              padding: isHighlighted ? const EdgeInsets.all(6) : EdgeInsets.zero,
+              decoration: isHighlighted
+                  ? BoxDecoration(
+                      color: scheme.primary.withValues(alpha: 0.08),
+                      borderRadius: BorderRadius.circular(16),
+                      border: Border.all(
+                        color: scheme.primary.withValues(alpha: 0.35),
+                      ),
+                    )
+                  : null,
               child: switch (item) {
                 UserTranscriptItem() => _UserBubble(
                   item: item,
@@ -227,6 +267,7 @@ class ChatList extends ConsumerWidget {
                 AssistantTranscriptItem() => _AssistantTurnView(
                   item: item,
                   onQuote: (t) => ref.read(chatProvider.notifier).setQuote(t),
+                  onFillDraft: onEditDraft,
                 ),
               },
             ),
@@ -253,7 +294,7 @@ class ChatList extends ConsumerWidget {
 }
 
 /// Right-aligned soft tinted bubble mirroring DSH Go's UserBubble.
-class _UserBubble extends ConsumerWidget {
+class _UserBubble extends ConsumerStatefulWidget {
   const _UserBubble({
     required this.item,
     required this.onQuote,
@@ -263,6 +304,17 @@ class _UserBubble extends ConsumerWidget {
   final UserTranscriptItem item;
   final ValueChanged<String> onQuote;
   final ValueChanged<String> onEdit;
+
+  @override
+  ConsumerState<_UserBubble> createState() => _UserBubbleState();
+}
+
+class _UserBubbleState extends ConsumerState<_UserBubble> {
+  bool _showTimestamp = false;
+
+  UserTranscriptItem get item => widget.item;
+  ValueChanged<String> get onQuote => widget.onQuote;
+  ValueChanged<String> get onEdit => widget.onEdit;
 
   Future<void> _openMenu(BuildContext context, WidgetRef ref) async {
     final split = _splitQuote(item.text);
@@ -338,12 +390,13 @@ class _UserBubble extends ConsumerWidget {
   }
 
   @override
-  Widget build(BuildContext context, WidgetRef ref) {
+  Widget build(BuildContext context) {
     final scale = ref.watch(settingsProvider.select((s) => s.chatTextScale));
     final workspaceCwd =
         ref.watch(chatProvider.select((c) => c.sessionCwd)) ??
         ref.watch(effectiveWorkingDirProvider);
     final surfaces = DshSurfaces.of(context);
+    final dsh = DshColors.of(context);
     final split = _splitQuote(item.text);
     final bodyStyle = AppType.chatBody(
       context,
@@ -430,29 +483,46 @@ class _UserBubble extends ConsumerWidget {
         alignment: Alignment.centerRight,
         child: ConstrainedBox(
           constraints: BoxConstraints(maxWidth: constraints.maxWidth * 0.82),
-          child: GestureDetector(
-            onLongPress: () => unawaited(_openMenu(context, ref)),
-            child: surfaces.isLiquidGlass
-                ? GlassSurface(
-                    tier: GlassTier.card,
-                    borderRadius: AppShape.radiusLg,
-                    style: surfaces.card.copyWith(
-                      fill: surfaces.userBubble.withValues(
-                        alpha: dark
-                            ? 0.92 - 0.38 * surfaces.glassTransparency
-                            : 0.94 - 0.36 * surfaces.glassTransparency,
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.end,
+            children: [
+              GestureDetector(
+                onTap: () => setState(() => _showTimestamp = !_showTimestamp),
+                onLongPress: () => unawaited(_openMenu(context, ref)),
+                child: surfaces.isLiquidGlass
+                    ? GlassSurface(
+                        tier: GlassTier.card,
+                        borderRadius: AppShape.radiusLg,
+                        style: surfaces.card.copyWith(
+                          fill: surfaces.userBubble.withValues(
+                            alpha: dark
+                                ? 0.92 - 0.38 * surfaces.glassTransparency
+                                : 0.94 - 0.36 * surfaces.glassTransparency,
+                          ),
+                          fallbackFill: surfaces.userBubble,
+                        ),
+                        child: bubbleContent,
+                      )
+                    : DecoratedBox(
+                        decoration: ShapeDecoration(
+                          color: surfaces.userBubble,
+                          shape: AppShape.bubble,
+                        ),
+                        child: bubbleContent,
                       ),
-                      fallbackFill: surfaces.userBubble,
-                    ),
-                    child: bubbleContent,
-                  )
-                : DecoratedBox(
-                    decoration: ShapeDecoration(
-                      color: surfaces.userBubble,
-                      shape: AppShape.bubble,
-                    ),
-                    child: bubbleContent,
+              ),
+              if (_showTimestamp)
+                Padding(
+                  padding: const EdgeInsets.only(top: 4, right: 6),
+                  child: Text(
+                    formatChatTimestamp(item.timestamp, includeSeconds: true),
+                    style: AppType.monoLabel(
+                      color: dsh.textTertiary,
+                    ).copyWith(fontSize: 10.5),
                   ),
+                ),
+            ],
           ),
         ),
       ),
@@ -778,10 +848,15 @@ class _ClickableUserTextState extends State<_ClickableUserText> {
 
 /// Editorial assistant reading turn mirroring DSH Go's AssistantMessage + ThinkingPill + ToolRow.
 class _AssistantTurnView extends ConsumerStatefulWidget {
-  const _AssistantTurnView({required this.item, required this.onQuote});
+  const _AssistantTurnView({
+    required this.item,
+    required this.onQuote,
+    this.onFillDraft,
+  });
 
   final AssistantTranscriptItem item;
   final ValueChanged<String> onQuote;
+  final ValueChanged<String>? onFillDraft;
 
   @override
   ConsumerState<_AssistantTurnView> createState() => _AssistantTurnViewState();
@@ -789,6 +864,7 @@ class _AssistantTurnView extends ConsumerStatefulWidget {
 
 class _AssistantTurnViewState extends ConsumerState<_AssistantTurnView> {
   bool? _processOpen;
+  bool _showExactTime = false;
   final Set<String> _expandedThoughts = {};
 
   @override
@@ -1036,23 +1112,36 @@ class _AssistantTurnViewState extends ConsumerState<_AssistantTurnView> {
           ),
           const SizedBox(height: 8),
         ],
+        if (extractSubagentNodes(item.toolCalls) case final subNodes
+            when subNodes.isNotEmpty) ...[
+          SubagentLineageCard(nodes: subNodes),
+          const SizedBox(height: 8),
+        ],
+        if (extractDeliveredFiles(item.toolCalls) case final delivered
+            when delivered.isNotEmpty) ...[
+          DeliveredFilesCard(
+            files: delivered,
+            onPreviewFile: (path, {title}) =>
+                handleOpenTarget(path, title: title),
+          ),
+          const SizedBox(height: 8),
+        ],
         if (finalReplyText.isNotEmpty) ...[
-          SelectionArea(
-            child: GptMarkdown(
-              finalReplyText,
-              style: AppType.chatBody(
-                context,
-                scale: scale,
-                color: scheme.onSurface,
-              ),
-              onLinkTap: (url, title) => handleOpenTarget(url, title: title),
-              imageBuilder: (ctx, imageUrl, w, h) => ChatMarkdownImage(
-                imageUrl: imageUrl,
-                width: w,
-                height: h,
-                workspaceCwd: workspaceCwd,
-              ),
+          AssistantRichContent(
+            markdown: finalReplyText,
+            style: AppType.chatBody(
+              context,
+              scale: scale,
+              color: scheme.onSurface,
             ),
+            onLinkTap: (url, title) => handleOpenTarget(url, title: title),
+            imageBuilder: (ctx, imageUrl, w, h) => ChatMarkdownImage(
+              imageUrl: imageUrl,
+              width: w,
+              height: h,
+              workspaceCwd: workspaceCwd,
+            ),
+            onFillDraft: widget.onFillDraft,
           ),
           if (item.isStreaming) ...[
             const Padding(
@@ -1146,10 +1235,27 @@ class _AssistantTurnViewState extends ConsumerState<_AssistantTurnView> {
               onTap: () => unawaited(_openMoreMenu(context, copyText)),
             ),
           ],
+          const Spacer(),
           if (item.metrics != null && item.metrics!.tokensPerSecond > 0) ...[
-            const Spacer(),
             _TurnSpeedBadge(metrics: item.metrics!),
+            const SizedBox(width: 8),
           ],
+          InkWell(
+            borderRadius: BorderRadius.circular(6),
+            onTap: () => setState(() => _showExactTime = !_showExactTime),
+            child: Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 2),
+              child: Text(
+                formatChatTimestamp(
+                  item.timestamp,
+                  includeSeconds: _showExactTime,
+                ),
+                style: AppType.monoLabel(
+                  color: DshColors.of(context).textTertiary,
+                ).copyWith(fontSize: 10.5),
+              ),
+            ),
+          ),
         ],
       ),
     );

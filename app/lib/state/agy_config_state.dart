@@ -6,6 +6,8 @@ import 'package:acp_client/acp_client.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import 'hosts_state.dart';
+import 'plugin_marketplace_state.dart';
+import 'plugin_preflight.dart';
 import 'runtime_state.dart';
 import 'workspaces_state.dart';
 
@@ -650,6 +652,29 @@ class AgyConfigController extends Notifier<AgyConfigState> {
     );
     final isLocal = ref.watch(hostsProvider.select((h) => h.active.isLocal));
     final cwd = isLocal ? ref.watch(effectiveWorkingDirProvider) : '';
+    ref.listen(
+      localRuntimeProvider.select(
+        (s) => (
+          s.status.executionMode,
+          s.status.phase,
+          s.status.phoneStorageMounted,
+          s.status.safMounts.length,
+        ),
+      ),
+      (prev, next) {
+        if (prev != next) {
+          unawaited(refresh());
+        }
+      },
+    );
+    ref.listen(
+      runtimeToolchainProvider.select((t) => (t.probed, t.available.length)),
+      (prev, next) {
+        if (prev != next && next.$1) {
+          unawaited(refresh());
+        }
+      },
+    );
     unawaited(_reload(home, cwd, isLocal: isLocal));
     return AgyConfigState(
       settingsPath: _settingsPathFor(home),
@@ -663,6 +688,8 @@ class AgyConfigController extends Notifier<AgyConfigState> {
       globalConfigJsonPath: _globalConfigJsonPathFor(home),
     );
   }
+
+  Future<void>? _inFlightReload;
 
   static String _resolveHome(String? home) => (home != null && home.isNotEmpty)
       ? home
@@ -701,10 +728,18 @@ class AgyConfigController extends Notifier<AgyConfigState> {
       '${_trimSlash(cwd)}/.agents/plugins.json';
 
   Future<void> refresh() async {
+    if (!ref.mounted) return;
     final home = ref.read(localRuntimeProvider).status.homePath;
     final isLocal = ref.read(hostsProvider).active.isLocal;
     final cwd = isLocal ? ref.read(effectiveWorkingDirProvider) : '';
-    await _reload(home, cwd, isLocal: isLocal);
+    final future = _reload(home, cwd, isLocal: isLocal);
+    _inFlightReload = future;
+    await future;
+    while (ref.mounted && _inFlightReload != null && _inFlightReload != future) {
+      final latest = _inFlightReload!;
+      await latest;
+      if (_inFlightReload == latest) break;
+    }
   }
 
   Future<void> _reload(String? home, String cwd, {required bool isLocal}) async {
@@ -747,7 +782,6 @@ class AgyConfigController extends Notifier<AgyConfigState> {
     ingestServers(map['mcpServers']);
     final mcpConfigMap = await _readJsonMapAt(mcpConfigPath);
     ingestServers(mcpConfigMap['mcpServers']);
-    final mcps = mcpsByName.values.toList();
 
     final globalMem = await _safeReadText(globalMemPath);
     final wsMem = wsMemPath.isNotEmpty ? await _safeReadText(wsMemPath) : '';
@@ -785,6 +819,27 @@ class AgyConfigController extends Notifier<AgyConfigState> {
       globalPluginsManifest: globalPluginsJsonMap,
       workspacePluginsManifest: wsPluginsJsonMap,
     );
+
+    // Bridge ALL ready enabled plugin MCP servers into `mcpServers`:
+    // - OAuth-authenticated remote MCPs (via mcp_oauth_tokens.json)
+    // - Variable-configured remote MCPs (via config.json plugins.<id>.variables)
+    // - Keyless / public / static-header remote MCPs (e.g. context7, gemini-api)
+    // - Local stdio MCPs whose command binary is confirmed available in runtime
+    final oauthTokens = await readMcpOAuthTokens(root);
+    if (!ref.mounted || _reloadGen != gen) return;
+    final runtimeMode = ref.read(localRuntimeProvider).status.executionMode;
+    final toolchain = ref.read(runtimeToolchainProvider);
+    final bridged = await bridgeEnabledPluginMcpServers(
+      plugins: plugins,
+      globalConfigMap: globalConfigMap,
+      oauthTokens: oauthTokens,
+      existingByName: mcpsByName,
+      homeRoot: root,
+      isLinuxContainer: runtimeMode == 'appine' || runtimeMode == 'proot',
+      availableCommands: toolchain.probed ? toolchain.available : null,
+    );
+    mcpsByName.addAll(bridged);
+    final mcps = mcpsByName.values.toList();
 
     const encoder = JsonEncoder.withIndent('  ');
     if (!ref.mounted || _reloadGen != gen) return;
@@ -1056,8 +1111,8 @@ class AgyConfigController extends Notifier<AgyConfigState> {
     required Map<String, bool> configOverrides,
   }) async {
     final manifestCandidates = <File>[
-      File('${dir.path}/plugin.json'),
       File('${dir.path}/.antigravity-plugin/plugin.json'),
+      File('${dir.path}/plugin.json'),
       File('${dir.path}/.gemini-plugin/plugin.json'),
     ];
     File? manifestFile;
@@ -1075,7 +1130,9 @@ class AgyConfigController extends Notifier<AgyConfigState> {
             .lastOrNull ??
         'plugin';
     final json = await _readJsonMapAt(manifestFile.path);
-    final displayName = (json['name'] as String? ?? '').trim();
+    final rawDisplay = (json['displayName'] as String? ?? '').trim();
+    final rawName = (json['name'] as String? ?? '').trim();
+    final displayName = rawDisplay.isNotEmpty ? rawDisplay : rawName;
     final description = (json['description'] as String? ?? '').trim();
     final version = (json['version'] as String? ?? '').trim();
     final authorRaw = json['author'];
@@ -1559,6 +1616,268 @@ ${body.trim()}
       .replaceAll(RegExp(r'[^a-z0-9_\-]'), '-')
       .replaceAll(RegExp(r'-{2,}'), '-')
       .replaceAll(RegExp(r'^-+|-+$'), '');
+}
+
+final Set<String> _kCatalogOAuthGatedPluginIds = {
+  for (final p in kCuratedMarketplacePlugins)
+    if (p.mobileCompat == PluginMobileCompat.oauth ||
+        p.mobileCompat == PluginMobileCompat.apiKey)
+      p.id.toLowerCase(),
+};
+
+/// Bridges all ready MCP servers declared by enabled installed plugins
+/// (`mcp_config.json`, `.mcp.json`, `mcp.json`) into ACP-mountable
+/// [AgyMcpServerEntry] records without overriding user-configured entries:
+/// 1. OAuth-authenticated remote HTTPS/SSE servers (attaching `Authorization`).
+/// 2. Variable-configured remote HTTPS/SSE servers whose `${VAR}` placeholders
+///    are fully resolved from `config.json -> plugins.<id>.variables`.
+/// 3. Keyless / static-header public remote MCP servers (e.g. `context7`,
+///    `gemini-api`, `descrybe-legal-engine`).
+/// 4. Local `stdio` MCP servers whose executable binary is confirmed available
+///    in [availableCommands] (expanding `${PLUGIN_ROOT}` / `${PLUGIN_DATA}` and
+///    resolving plugin-relative script arguments).
+Future<Map<String, AgyMcpServerEntry>> bridgeEnabledPluginMcpServers({
+  required List<AgyPluginItem> plugins,
+  required Map<String, Object?> globalConfigMap,
+  required Map<String, McpOAuthTokenRecord> oauthTokens,
+  required Map<String, AgyMcpServerEntry> existingByName,
+  required String homeRoot,
+  bool isLinuxContainer = false,
+  Set<String>? availableCommands,
+  Set<String>? oauthGatedPluginIds,
+}) async {
+  final out = <String, AgyMcpServerEntry>{};
+  final cleanHome = homeRoot.trim().replaceAll(RegExp(r'/+$'), '');
+  final gatedIds = oauthGatedPluginIds ?? _kCatalogOAuthGatedPluginIds;
+
+  final existingUrls = <String>{
+    for (final entry in existingByName.values)
+      if (entry.url.trim().isNotEmpty)
+        entry.url.trim().replaceAll(RegExp(r'/+$'), '').toLowerCase(),
+  };
+
+  McpOAuthTokenRecord? tokenForUrl(String url) {
+    final direct = oauthTokens[url];
+    if (direct != null) return direct;
+    final norm = url.trim().replaceAll(RegExp(r'/+$'), '').toLowerCase();
+    for (final kv in oauthTokens.entries) {
+      if (kv.key.trim().replaceAll(RegExp(r'/+$'), '').toLowerCase() == norm) {
+        return kv.value;
+      }
+    }
+    return null;
+  }
+
+  Map<String, String> savedVarsFor(String pluginId) {
+    final rawPlugins = globalConfigMap['plugins'];
+    if (rawPlugins is! Map) return const {};
+    final entry = rawPlugins[pluginId];
+    if (entry is! Map || entry['variables'] is! Map) return const {};
+    final vars = <String, String>{};
+    for (final kv in (entry['variables'] as Map).entries) {
+      if (kv.key is String && kv.value != null) {
+        final v = kv.value.toString().trim();
+        if (v.isNotEmpty) vars[kv.key as String] = v;
+      }
+    }
+    return vars;
+  }
+
+  bool hasUnresolvedVar(String s) => RegExp(r'\$\{[A-Za-z0-9_]+\}').hasMatch(s);
+
+  for (final plugin in plugins) {
+    if (!plugin.enabled || plugin.dirPath.trim().isEmpty) continue;
+    final hostPluginDir = plugin.dirPath.trim().replaceAll(RegExp(r'/+$'), '');
+    final dirName =
+        hostPluginDir.split('/').where((s) => s.isNotEmpty).lastOrNull ??
+        plugin.id;
+    final containerPluginRoot =
+        isLinuxContainer &&
+            cleanHome.isNotEmpty &&
+            hostPluginDir.startsWith('$cleanHome/')
+        ? '/root/${hostPluginDir.substring(cleanHome.length + 1)}'
+        : hostPluginDir;
+    final containerPluginData = isLinuxContainer
+        ? '/root/.gemini/antigravity-cli/plugin_data/$dirName'
+        : '$cleanHome/.gemini/antigravity-cli/plugin_data/$dirName';
+
+    final savedVars = savedVarsFor(plugin.id);
+    final expansionVars = <String, String>{
+      ...savedVars,
+      'PLUGIN_ROOT': containerPluginRoot,
+      'PLUGIN_DATA': containerPluginData,
+      'HOME': isLinuxContainer ? '/root' : cleanHome,
+    };
+
+    final seenKeys = <String>{};
+    for (final rel in const ['mcp_config.json', '.mcp.json', 'mcp.json']) {
+      final file = File('$hostPluginDir/$rel');
+      if (!await file.exists()) continue;
+      Map<String, Object?> pluginMcp;
+      try {
+        final decoded = jsonDecode(await file.readAsString());
+        if (decoded is! Map) continue;
+        pluginMcp = decoded.map((k, v) => MapEntry(k.toString(), v));
+      } catch (_) {
+        continue;
+      }
+      final rawServers = pluginMcp['mcpServers'];
+      if (rawServers is! Map) continue;
+
+      for (final kv in rawServers.entries) {
+        final serverKey = kv.key.toString().trim();
+        if (serverKey.isEmpty ||
+            !seenKeys.add(serverKey) ||
+            kv.value is! Map) {
+          continue;
+        }
+        final name = pluginMcpOverrideKey(plugin.id, serverKey);
+        if (name == 'phone' ||
+            existingByName.containsKey(name) ||
+            out.containsKey(name)) {
+          continue;
+        }
+        final rawSrv = kv.value as Map;
+        if (rawSrv['disabled'] == true) continue;
+
+        final expanded = expandPluginTemplateValue(rawSrv, expansionVars);
+        if (expanded is! Map) continue;
+        final srv = expanded.map((k, v) => MapEntry(k.toString(), v));
+
+        final url =
+            (srv['serverUrl'] as String? ??
+                    srv['url'] as String? ??
+                    srv['httpUrl'] as String? ??
+                    '')
+                .trim();
+        final command = (srv['command'] as String? ?? '').trim();
+
+        if (url.isNotEmpty) {
+          if (hasUnresolvedVar(url)) continue;
+          final normUrl = url.replaceAll(RegExp(r'/+$'), '').toLowerCase();
+          if (existingUrls.contains(normUrl)) continue;
+
+          final headers = <String, String>{};
+          var hasUnresolvedHeader = false;
+          if (srv['headers'] is Map) {
+            for (final h in (srv['headers'] as Map).entries) {
+              final hk = h.key.toString().trim();
+              final hv = (h.value?.toString() ?? '').trim();
+              if (hk.isEmpty || hv.isEmpty) continue;
+              if (hasUnresolvedVar(hv)) {
+                hasUnresolvedHeader = true;
+                break;
+              }
+              headers[hk] = hv;
+            }
+          }
+          if (hasUnresolvedHeader) continue;
+
+          final tokenRec = tokenForUrl(url);
+          final hasOAuthToken = tokenRec != null && tokenRec.hasAccessToken;
+          if (hasOAuthToken) {
+            headers['Authorization'] = tokenRec.authorizationHeader;
+          }
+
+          final hasAuthHeader = headers.keys.any((k) {
+            final lower = k.toLowerCase();
+            return lower == 'authorization' ||
+                lower == 'x-api-key' ||
+                lower == 'api-key' ||
+                lower == 'apikey' ||
+                lower == 'x-auth-token';
+          });
+          final rawOAuth = rawSrv['oauth'];
+          final explicitOAuthRequired =
+              rawOAuth == true ||
+              (rawOAuth is Map && rawOAuth['enabled'] != false);
+          final explicitOAuthDisabled =
+              rawOAuth == false ||
+              (rawOAuth is Map && rawOAuth['enabled'] == false);
+          final authProviderType = (rawSrv['authProviderType'] as String? ?? '')
+              .trim()
+              .toLowerCase();
+          final isKeylessPublic =
+              !explicitOAuthRequired &&
+              authProviderType != 'google_credentials' &&
+              (explicitOAuthDisabled ||
+                  authProviderType == 'none' ||
+                  !gatedIds.contains(plugin.id.toLowerCase()));
+
+          if (!hasOAuthToken && !hasAuthHeader && !isKeylessPublic) {
+            continue;
+          }
+
+          final typeRaw = (srv['type'] as String? ?? '').trim().toLowerCase();
+          out[name] = AgyMcpServerEntry(
+            name: name,
+            transport: typeRaw == 'sse' ? 'sse' : 'http',
+            url: url,
+            headers: headers,
+            enabled: true,
+          );
+          existingUrls.add(normUrl);
+        } else if (command.isNotEmpty) {
+          if (hasUnresolvedVar(command)) continue;
+          final effectiveCmd = command == 'agy-node' ? 'node' : command;
+          final baseCmd = effectiveCmd.split('/').last.trim().toLowerCase();
+          if (availableCommands != null &&
+              baseCmd != 'sh' &&
+              baseCmd != 'bash' &&
+              !availableCommands.contains(baseCmd)) {
+            continue;
+          }
+
+          final rawArgs =
+              (srv['args'] as List?)?.map((e) => e.toString()).toList() ??
+              const <String>[];
+          if (rawArgs.any(hasUnresolvedVar)) continue;
+          final resolvedArgs = <String>[];
+          for (final arg in rawArgs) {
+            if (arg.isNotEmpty &&
+                !arg.startsWith('-') &&
+                !arg.startsWith('/') &&
+                !arg.contains('://') &&
+                await File('$hostPluginDir/$arg').exists()) {
+              resolvedArgs.add('$containerPluginRoot/$arg');
+            } else {
+              resolvedArgs.add(arg);
+            }
+          }
+
+          final env = <String, String>{};
+          var hasUnresolvedEnv = false;
+          if (srv['env'] is Map) {
+            for (final e in (srv['env'] as Map).entries) {
+              final ek = e.key.toString().trim();
+              final ev = (e.value?.toString() ?? '').trim();
+              if (ek.isEmpty) continue;
+              if (hasUnresolvedVar(ev)) {
+                hasUnresolvedEnv = true;
+                break;
+              }
+              env[ek] = ev;
+            }
+          }
+          if (hasUnresolvedEnv) continue;
+          for (final cv in savedVars.entries) {
+            env.putIfAbsent(cv.key, () => cv.value);
+          }
+
+          out[name] = AgyMcpServerEntry(
+            name: name,
+            transport: 'stdio',
+            command: effectiveCmd,
+            args: resolvedArgs,
+            env: env,
+            enabled: true,
+          );
+        }
+      }
+    }
+  }
+
+  return out;
 }
 
 final agyConfigProvider = NotifierProvider<AgyConfigController, AgyConfigState>(

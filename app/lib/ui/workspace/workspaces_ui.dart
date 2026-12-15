@@ -2,9 +2,11 @@
 
 import 'dart:async';
 
+import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_ui/material_ui.dart';
 
+import '../../runtime/runtime_models.dart';
 import '../../state/chat_state.dart';
 import '../../state/connection_state.dart';
 import '../../state/drawer_view_state.dart';
@@ -312,6 +314,49 @@ class _DirectoryLocationsSheetState
     await _browse(typed);
   }
 
+  Future<void> _pickSafDirectory() async {
+    try {
+      final mount =
+          await ref.read(localRuntimeProvider.notifier).pickSafDirectory();
+      if (mount == null || !mounted) return;
+      await _browse(mount.guestPath);
+    } on PlatformException catch (e) {
+      if (!mounted) return;
+      showBriefNotice(context, e.message ?? '添加外部应用目录失败');
+    } catch (e) {
+      if (!mounted) return;
+      showBriefNotice(context, '添加外部应用目录失败：$e');
+    }
+  }
+
+  Future<void> _confirmRemoveSafMount(SafMountInfo mount) async {
+    final confirmed = await showAppDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('移除外部目录挂载？'),
+        content: Text(
+          '将解除「${mount.displayName}」（${mount.guestPath}）的 SAF 挂载授权，不会删除原应用中的任何文件。',
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(ctx, false),
+            child: const Text('取消'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.pop(ctx, true),
+            child: const Text('移除'),
+          ),
+        ],
+      ),
+    );
+    if (confirmed != true || !mounted) return;
+    final removed =
+        await ref.read(localRuntimeProvider.notifier).removeSafMount(mount.id);
+    if (mounted && removed) {
+      showBriefNotice(context, '已移除外部目录「${mount.displayName}」');
+    }
+  }
+
   @override
   Widget build(BuildContext context) {
     final host = ref.watch(hostsProvider.select((h) => h.active));
@@ -326,6 +371,8 @@ class _DirectoryLocationsSheetState
         runtimeState.storage.granted || runtime.phoneStorageGranted;
     final storageReady = phoneStorage && storageGranted;
     final homePath = runtime.homePath;
+    final safMounts = runtime.safMounts;
+    final isAppine = runtime.executionMode == 'appine';
     final defaultDir = local
         ? (runtime.workspacePath ?? conn?.defaultCwd ?? '/data/local/tmp')
         : (conn?.defaultCwd ?? '/root');
@@ -390,6 +437,38 @@ class _DirectoryLocationsSheetState
                           _openPhoneStoragePath(preset.pathFor(storageRoot)),
                         ),
                       ),
+                  ],
+                ),
+              if (local)
+                SheetGroup(
+                  title: isAppine
+                      ? '外部应用目录（SAF 零拷贝直挂）'
+                      : '外部应用目录（SAF · 建议切至 Appine 引擎）',
+                  margin: margin,
+                  children: [
+                    for (final mount in safMounts)
+                      ListPageRow(
+                        icon: AppIcons.sharedStorage,
+                        title: mount.displayName,
+                        titleNote: mount.readOnly ? '只读' : null,
+                        subtitle: isAppine
+                            ? mount.guestPath
+                            : '${mount.guestPath} · 浏览可用，agy/终端直挂需 Appine',
+                        trailing: IconButton(
+                          icon: const Icon(AppIcons.remove, size: 18),
+                          tooltip: '移除外部目录挂载',
+                          onPressed: () =>
+                              unawaited(_confirmRemoveSafMount(mount)),
+                        ),
+                        onTap: () => unawaited(_browse(mount.guestPath)),
+                      ),
+                    ListPageRow(
+                      icon: AppIcons.add,
+                      title: '从系统侧边栏添加目录（SAF）',
+                      subtitle: '挂载 /0 之外的应用目录（如 DroidDeck、Haven、Surfboard、云盘/U盘）',
+                      subtitleMaxLines: 2,
+                      onTap: () => unawaited(_pickSafDirectory()),
+                    ),
                   ],
                 ),
               if (recent.isNotEmpty)
@@ -517,7 +596,11 @@ class _DirectoryBrowserPageState extends ConsumerState<DirectoryBrowserPage> {
     }
   }
 
-  List<({String label, String path})> _crumbs(bool local, String storageRoot) {
+  List<({String label, String path})> _crumbs(
+    bool local,
+    String storageRoot,
+    List<SafMountInfo> safMounts,
+  ) {
     final parts = _currentPath.split('/').where((s) => s.isNotEmpty).toList();
     final raw = <({String label, String path})>[
       (label: '/', path: '/'),
@@ -528,6 +611,18 @@ class _DirectoryBrowserPageState extends ConsumerState<DirectoryBrowserPage> {
       raw.add((label: p, path: acc));
     }
     if (local) {
+      final safIdx = raw.indexWhere((c) => c.path == '/mnt/saf');
+      if (safIdx >= 0) {
+        final tail = raw.sublist(safIdx + 1).map((c) {
+          for (final m in safMounts) {
+            if (m.guestPath == c.path) {
+              return (label: m.displayName, path: c.path);
+            }
+          }
+          return c;
+        }).toList();
+        return [(label: 'SAF', path: '/mnt/saf'), ...tail];
+      }
       final storageIdx = raw.indexWhere((c) => c.path == storageRoot);
       if (storageIdx >= 0) {
         return [
@@ -542,10 +637,11 @@ class _DirectoryBrowserPageState extends ConsumerState<DirectoryBrowserPage> {
   @override
   Widget build(BuildContext context) {
     final local = ref.watch(hostsProvider.select((h) => h.active.isLocal));
-    final storageRoot = ref.watch(
-      localRuntimeProvider.select((s) => s.status.phoneStoragePath),
-    );
-    final crumbs = _crumbs(local, storageRoot);
+    final runtime = ref.watch(localRuntimeProvider).status;
+    final storageRoot = runtime.phoneStoragePath;
+    final safMounts = runtime.safMounts;
+    final crumbs = _crumbs(local, storageRoot, safMounts);
+    final isVirtualSafRoot = local && _currentPath == '/mnt/saf';
     final title = crumbs.isEmpty ? _currentPath : crumbs.last.label;
     final hiddenCount = _dirs.where((d) => d.hidden).length;
     final shown = [
@@ -571,7 +667,7 @@ class _DirectoryBrowserPageState extends ConsumerState<DirectoryBrowserPage> {
               GlassIconButton(
                 icon: AppIcons.newFolder,
                 tooltip: '新建文件夹',
-                onPressed: _loading ? null : _newFolder,
+                onPressed: _loading || isVirtualSafRoot ? null : _newFolder,
               ),
             ],
             slivers: [
@@ -647,11 +743,13 @@ class _DirectoryBrowserPageState extends ConsumerState<DirectoryBrowserPage> {
               borderRadius: AppShape.radiusLg,
               padding: const EdgeInsets.all(10),
               child: FilledButton(
-                onPressed: _loading
+                onPressed: _loading || isVirtualSafRoot
                     ? null
                     : () => Navigator.of(context).pop(_currentPath),
                 child: Text(
-                  '${widget.confirmLabel}「$title」',
+                  isVirtualSafRoot
+                      ? '请先点进已挂载的外部目录'
+                      : '${widget.confirmLabel}「$title」',
                   maxLines: 1,
                   overflow: TextOverflow.ellipsis,
                 ),

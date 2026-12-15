@@ -41,6 +41,25 @@ enum PhoneSafetyMode {
   );
 }
 
+enum PhoneAppRule {
+  alwaysAsk('always_ask', '始终确认', '涉及该应用的操作强制弹出确认'),
+  alwaysDeny('always_deny', '禁止操控', '彻底拒绝 AI 操控或读取该应用'),
+  allowNonSensitive('allow_non_sensitive', '放行非敏感操作', '该应用常规操作免确认；支付/密码等敏感词仍强制确认');
+
+  const PhoneAppRule(this.wire, this.label, this.description);
+
+  final String wire;
+  final String label;
+  final String description;
+
+  static PhoneAppRule? parseOrNull(Object? raw) {
+    for (final r in PhoneAppRule.values) {
+      if (r.wire == raw) return r;
+    }
+    return null;
+  }
+}
+
 class PhoneVirtualDisplay {
   const PhoneVirtualDisplay({
     required this.displayId,
@@ -155,6 +174,7 @@ class PhoneSelfCheckReport {
     this.shizukuPermissionGranted = false,
     this.shizukuServiceConnected = false,
     this.activeBackend = 'none',
+    this.screenReadDetail,
     this.restrictedSettings,
     this.mcpConfigPath,
   });
@@ -175,6 +195,7 @@ class PhoneSelfCheckReport {
         shizukuServiceConnected: raw['shizukuServiceConnected'] == true,
         activeBackend: raw['activeBackend'] as String? ?? 'none',
         screenReadOk: raw['screenReadOk'] == true,
+        screenReadDetail: raw['screenReadDetail'] as String?,
         summary: raw['summary'] as String? ?? '',
         restrictedSettings: raw['restrictedSettings'] as String?,
         mcpConfigPath: raw['mcpConfigPath'] as String?,
@@ -193,6 +214,7 @@ class PhoneSelfCheckReport {
   final bool shizukuServiceConnected;
   final String activeBackend;
   final bool screenReadOk;
+  final String? screenReadDetail;
   final String summary;
   final String? restrictedSettings;
   final String? mcpConfigPath;
@@ -362,6 +384,7 @@ class PhoneControlState {
     this.accessibilityEnabledInSettings = false,
     this.restrictedSettings,
     this.safetyMode = PhoneSafetyMode.confirmAll,
+    this.appRules = const {},
     this.mcpUrl,
     this.mcpToken,
     this.mcpClientConnected = false,
@@ -392,6 +415,7 @@ class PhoneControlState {
   final bool accessibilityEnabledInSettings;
   final String? restrictedSettings;
   final PhoneSafetyMode safetyMode;
+  final Map<String, PhoneAppRule> appRules;
   final String? mcpUrl;
   final String? mcpToken;
   final bool mcpClientConnected;
@@ -466,6 +490,7 @@ class PhoneControlState {
     bool? accessibilityEnabledInSettings,
     String? Function()? restrictedSettings,
     PhoneSafetyMode? safetyMode,
+    Map<String, PhoneAppRule>? appRules,
     String? mcpUrl,
     bool clearMcp = false,
     String? mcpToken,
@@ -503,6 +528,7 @@ class PhoneControlState {
         ? restrictedSettings()
         : this.restrictedSettings,
     safetyMode: safetyMode ?? this.safetyMode,
+    appRules: appRules ?? this.appRules,
     mcpUrl: clearMcp ? null : (mcpUrl ?? this.mcpUrl),
     mcpToken: clearMcp ? null : (mcpToken ?? this.mcpToken),
     mcpClientConnected: clearMcp
@@ -1077,6 +1103,31 @@ class PhoneControlController extends Notifier<PhoneControlState> {
     }
   }
 
+  Future<void> setAppRule(String packageName, PhoneAppRule? rule) async {
+    final pkg = packageName.trim().toLowerCase();
+    if (pkg.isEmpty) return;
+    try {
+      final raw = await _methods.invokeMethod<Map<Object?, Object?>>(
+        'setAppRule',
+        {'packageName': pkg, 'rule': rule?.wire ?? 'default'},
+      );
+      if (raw != null && ref.mounted) {
+        _applyStatusMap(raw);
+        return;
+      }
+    } on MissingPluginException {
+      // Non-Android / test environment fallback.
+    }
+    if (!ref.mounted) return;
+    final next = Map<String, PhoneAppRule>.from(state.appRules);
+    if (rule == null) {
+      next.remove(pkg);
+    } else {
+      next[pkg] = rule;
+    }
+    state = state.copyWith(appRules: next);
+  }
+
   void _applyStatusMap(Map<Object?, Object?> raw) {
     final pendingRaw = raw['pendingApprovals'];
     final pending = pendingRaw is List
@@ -1093,6 +1144,14 @@ class PhoneControlController extends Notifier<PhoneControlState> {
               .where((d) => d.displayId > 0)
               .toList()
         : state.virtualDisplays;
+    final rulesRaw = raw['appRules'];
+    final appRules = rulesRaw is Map
+        ? <String, PhoneAppRule>{
+            for (final entry in rulesRaw.entries)
+              if (entry.key is String)
+                (entry.key! as String): ?PhoneAppRule.parseOrNull(entry.value),
+          }
+        : state.appRules;
     final url = raw['mcpUrl'] as String?;
     final token = raw['mcpToken'] as String?;
     state = state.copyWith(
@@ -1114,6 +1173,7 @@ class PhoneControlController extends Notifier<PhoneControlState> {
           raw['accessibilityEnabledInSettings'] == true,
       restrictedSettings: () => raw['restrictedSettings'] as String?,
       safetyMode: PhoneSafetyMode.parse(raw['safetyMode']),
+      appRules: appRules,
       mcpUrl: url,
       mcpToken: token,
       clearMcp: url == null,

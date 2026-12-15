@@ -1,7 +1,7 @@
 name: agy_go
 description: Android mobile client and on-device runtime for Google Antigravity CLI (agy).
 publish_to: none
-version: 1.0.0+2
+version: 2.0.0+3
 
 environment:
   sdk: ^3.10.0
@@ -18,6 +18,7 @@ dependencies:
   dartssh2: ^2.11.0
   flutter_riverpod: ^3.0.0
   flutter_secure_storage: ^11.0.0
+  flutter_svg: ^2.5.0
   gpt_markdown: ^1.4.0
   material_ui: ^1.11.0
   shared_preferences: ^2.5.0
@@ -33,6 +34,7 @@ flutter:
   uses-material-design: true
   assets:
     - assets/pet/
+    - assets/plugin_icons/
   shaders:
     - shaders/liquid_glass.frag
     - shaders/prism_aurora.frag

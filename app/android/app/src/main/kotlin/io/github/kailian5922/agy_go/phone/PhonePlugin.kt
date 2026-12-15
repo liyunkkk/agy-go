@@ -200,6 +200,11 @@ class PhonePlugin(
             "setSafetyMode" -> {
                 result.success(controller.setSafetyMode(call.argument<String>("mode")))
             }
+            "setAppRule" -> {
+                val pkg = call.argument<String>("packageName") ?: ""
+                val rule = call.argument<String>("rule")
+                result.success(controller.setAppRule(pkg, rule))
+            }
             "setBackendMode" -> {
                 controller.setBackendModeAsync(call.argument<String>("mode")) { snap ->
                     result.success(snap)

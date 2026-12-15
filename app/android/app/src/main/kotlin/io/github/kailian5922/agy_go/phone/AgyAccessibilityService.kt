@@ -18,6 +18,7 @@ import android.view.Display
 import android.view.WindowManager
 import android.view.accessibility.AccessibilityEvent
 import android.view.accessibility.AccessibilityNodeInfo
+import android.view.accessibility.AccessibilityWindowInfo
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.ByteArrayOutputStream
@@ -88,7 +89,19 @@ class AgyAccessibilityService : AccessibilityService() {
         return this
     }
 
-    fun foregroundPackage(): String? {
+    fun foregroundPackage(displayId: Int = Display.DEFAULT_DISPLAY): String? {
+        if (displayId != Display.DEFAULT_DISPLAY) {
+            val roots = collectRootsForDisplay(displayId)
+            try {
+                for (r in roots) {
+                    val pkg = r.packageName?.toString()
+                    if (!pkg.isNullOrBlank() && pkg != "com.android.systemui") return pkg
+                }
+            } finally {
+                for (r in roots) safeRecycle(r)
+            }
+            return null
+        }
         val root = rootInActiveWindow
         if (root != null) {
             try {
@@ -101,26 +114,150 @@ class AgyAccessibilityService : AccessibilityService() {
         return lastForegroundPackage
     }
 
-    /** Captures a compact structured snapshot of interactive & visible UI elements. */
-    fun readScreenTree(maxNodes: Int = 140): JSONObject {
-        val root = rootInActiveWindow
-        val result = JSONObject()
-        val nodes = JSONArray()
-        val pkg = if (root != null) {
+    /**
+     * Collects window roots for [displayId] using API 30+ `windowsOnAllDisplays` (supporting
+     * trusted Shizuku virtual displays) with fallback to `rootInActiveWindow` on display 0.
+     * Callers MUST recycle every returned [AccessibilityNodeInfo].
+     */
+    private fun collectRootsForDisplay(displayId: Int): List<AccessibilityNodeInfo> {
+        val roots = ArrayList<AccessibilityNodeInfo>(4)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
             try {
-                val p = root.packageName?.toString() ?: lastForegroundPackage ?: "unknown"
-                val visited = IntArray(1)
-                collectNodes(root, nodes, maxNodes, depth = 0, visited = visited)
-                p
-            } finally {
-                safeRecycle(root)
-            }
-        } else {
-            lastForegroundPackage ?: "unknown"
+                val perDisplay = windowsOnAllDisplays
+                val list = perDisplay.get(displayId)
+                if (!list.isNullOrEmpty()) {
+                    val ordered = list.sortedWith(
+                        compareBy<AccessibilityWindowInfo>(
+                            {
+                                when (it.type) {
+                                    AccessibilityWindowInfo.TYPE_APPLICATION -> 0
+                                    AccessibilityWindowInfo.TYPE_INPUT_METHOD -> 1
+                                    else -> 2
+                                }
+                            },
+                            { -it.layer },
+                        ),
+                    )
+                    for (win in ordered) {
+                        val r = try {
+                            win.root
+                        } catch (_: Throwable) {
+                            null
+                        }
+                        if (r != null) roots.add(r)
+                    }
+                    for (win in list) {
+                        try {
+                            @Suppress("DEPRECATION")
+                            win.recycle()
+                        } catch (_: Throwable) {}
+                    }
+                }
+            } catch (_: Throwable) {}
         }
+        if (roots.isEmpty() && displayId == Display.DEFAULT_DISPLAY) {
+            rootInActiveWindow?.let { roots.add(it) }
+        }
+        return roots
+    }
+
+    private fun displayBoundsFor(displayId: Int): Rect? {
+        return try {
+            val dm = getSystemService(DisplayManager::class.java)
+            val d = dm?.getDisplay(displayId) ?: return null
+            val mode = d.mode
+            if (mode != null && mode.physicalWidth > 0 && mode.physicalHeight > 0) {
+                Rect(0, 0, mode.physicalWidth, mode.physicalHeight)
+            } else {
+                @Suppress("DEPRECATION")
+                val metrics = android.util.DisplayMetrics().also { d.getRealMetrics(it) }
+                if (metrics.widthPixels > 0 && metrics.heightPixels > 0) {
+                    Rect(0, 0, metrics.widthPixels, metrics.heightPixels)
+                } else {
+                    null
+                }
+            }
+        } catch (_: Throwable) {
+            null
+        }
+    }
+
+    /** Captures a compact structured snapshot of interactive & visible UI elements on [displayId]. */
+    fun readScreenTree(
+        displayId: Int = Display.DEFAULT_DISPLAY,
+        maxNodes: Int = 140,
+    ): JSONObject {
+        val result = JSONObject()
+        val displayBounds = displayBoundsFor(displayId)
+        val relaxVisibility = displayId != Display.DEFAULT_DISPLAY
+        var bestNodes = JSONArray()
+        var detectedPkg: String? = null
+
+        val maxPasses = if (displayId != Display.DEFAULT_DISPLAY) 2 else 1
+        for (pass in 0 until maxPasses) {
+            if (pass > 0) {
+                try {
+                    Thread.sleep(220L)
+                } catch (_: InterruptedException) {
+                    break
+                }
+            }
+            val roots = collectRootsForDisplay(displayId)
+            val passNodes = JSONArray()
+            var passPkg: String? = null
+            try {
+                val visited = IntArray(1)
+                for (r in roots) {
+                    val p = r.packageName?.toString()
+                    if (passPkg == null && !p.isNullOrBlank() && p != "com.android.systemui") {
+                        passPkg = p
+                    }
+                    collectNodes(
+                        r,
+                        passNodes,
+                        maxNodes,
+                        depth = 0,
+                        visited = visited,
+                        relaxVisibility = relaxVisibility,
+                        displayBounds = displayBounds,
+                    )
+                    if (passNodes.length() >= maxNodes) break
+                }
+                if (passNodes.length() == 0 && !relaxVisibility && roots.isNotEmpty()) {
+                    // Some WebView / custom surfaces mark descendants invisibleToUser on first pass.
+                    val fallbackVisited = IntArray(1)
+                    for (r in roots) {
+                        collectNodes(
+                            r,
+                            passNodes,
+                            maxNodes,
+                            depth = 0,
+                            visited = fallbackVisited,
+                            relaxVisibility = true,
+                            displayBounds = displayBounds,
+                        )
+                        if (passNodes.length() >= maxNodes) break
+                    }
+                }
+            } finally {
+                for (r in roots) safeRecycle(r)
+            }
+            if (passPkg != null && detectedPkg == null) detectedPkg = passPkg
+            if (passNodes.length() > bestNodes.length()) {
+                bestNodes = passNodes
+            }
+            // Retry once on virtual displays when very few nodes were returned so lazy
+            // Chromium / WebView accessibility trees finish bootstrapping.
+            if (bestNodes.length() >= 4) break
+        }
+
+        val pkg = detectedPkg
+            ?: (if (displayId == Display.DEFAULT_DISPLAY) lastForegroundPackage else null)
+            ?: "unknown"
         result.put("package", pkg)
-        result.put("nodeCount", nodes.length())
-        result.put("nodes", nodes)
+        result.put("displayId", displayId)
+        result.put("nodeCount", bestNodes.length())
+        result.put("nodes", bestNodes)
         return result
     }
 
@@ -129,7 +266,7 @@ class AgyAccessibilityService : AccessibilityService() {
      * enclosing an optional target coordinate (x, y) and flagging any visible password fields.
      */
     fun readSafetySnippet(tapX: Float? = null, tapY: Float? = null): String {
-        val (target, ambient) = readSafetySnippets(tapX, tapY)
+        val (target, ambient) = readSafetySnippets(Display.DEFAULT_DISPLAY, tapX, tapY)
         return when {
             target.isNotEmpty() && ambient.isNotEmpty() -> "$target $ambient".take(2048)
             target.isNotEmpty() -> target
@@ -137,13 +274,21 @@ class AgyAccessibilityService : AccessibilityService() {
         }
     }
 
+    fun readSafetySnippets(tapX: Float? = null, tapY: Float? = null): Pair<String, String> =
+        readSafetySnippets(Display.DEFAULT_DISPLAY, tapX, tapY)
+
     /**
-     * Extracts `(targetSnippet, ambientSnippet)` so SafetyGate checks strict sensitive keywords
-     * against the directly tapped/focused control without false-triggering on unrelated icons
-     * elsewhere on the screen (e.g. a search-history "删除" trash icon in Bilibili).
+     * Extracts `(targetSnippet, ambientSnippet)` on [displayId] so SafetyGate checks strict
+     * sensitive keywords against the directly tapped/focused control without false-triggering
+     * on unrelated icons elsewhere on the screen.
      */
-    fun readSafetySnippets(tapX: Float? = null, tapY: Float? = null): Pair<String, String> {
-        val root = rootInActiveWindow ?: return "" to ""
+    fun readSafetySnippets(
+        displayId: Int,
+        tapX: Float? = null,
+        tapY: Float? = null,
+    ): Pair<String, String> {
+        val roots = collectRootsForDisplay(displayId)
+        if (roots.isEmpty()) return "" to ""
         val targetPriority = ArrayList<String>(4)
         val targetParts = ArrayList<String>(12)
         val ambientPriority = ArrayList<String>(8)
@@ -151,20 +296,24 @@ class AgyAccessibilityService : AccessibilityService() {
         val visited = IntArray(1)
         val tx = tapX?.toInt()
         val ty = tapY?.toInt()
+        val relaxVisibility = displayId != Display.DEFAULT_DISPLAY
         try {
-            collectSafetyTexts(
-                root,
-                targetPriority,
-                targetParts,
-                ambientPriority,
-                ambientParts,
-                depth = 0,
-                visited = visited,
-                tapX = tx,
-                tapY = ty,
-            )
+            for (root in roots) {
+                collectSafetyTexts(
+                    root,
+                    targetPriority,
+                    targetParts,
+                    ambientPriority,
+                    ambientParts,
+                    depth = 0,
+                    visited = visited,
+                    tapX = tx,
+                    tapY = ty,
+                    relaxVisibility = relaxVisibility,
+                )
+            }
         } finally {
-            safeRecycle(root)
+            for (root in roots) safeRecycle(root)
         }
         val targetOut = (targetPriority + targetParts).joinToString(" ").take(512)
         val ambientOut = (ambientPriority + ambientParts).joinToString(" ").take(2048)
@@ -193,13 +342,14 @@ class AgyAccessibilityService : AccessibilityService() {
         visited: IntArray,
         tapX: Int?,
         tapY: Int?,
+        relaxVisibility: Boolean = false,
     ) {
         if (depth > MAX_TREE_DEPTH || visited[0] >= MAX_VISITED_NODES) {
             return
         }
         visited[0]++
 
-        if (node.isVisibleToUser) {
+        if (node.isVisibleToUser || relaxVisibility) {
             var hit = false
             if (tapX != null && tapY != null) {
                 val rect = Rect()
@@ -252,6 +402,7 @@ class AgyAccessibilityService : AccessibilityService() {
                     visited,
                     tapX,
                     tapY,
+                    relaxVisibility,
                 )
             } finally {
                 safeRecycle(child)
@@ -265,20 +416,31 @@ class AgyAccessibilityService : AccessibilityService() {
         maxNodes: Int,
         depth: Int,
         visited: IntArray,
+        relaxVisibility: Boolean = false,
+        displayBounds: Rect? = null,
     ) {
         if (out.length() >= maxNodes || depth > MAX_TREE_DEPTH || visited[0] >= MAX_VISITED_NODES) return
         visited[0]++
 
         val isPwd = node.isPassword
         val text = if (isPwd) "[REDACTED]" else node.text?.toString()?.trim().orEmpty()
-        val desc = node.contentDescription?.toString()?.trim().orEmpty()
+        val rawDesc = node.contentDescription?.toString()?.trim().orEmpty()
+        val desc = if (rawDesc.isNotEmpty()) {
+            rawDesc
+        } else if (text.isEmpty() && Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            node.hintText?.toString()?.trim().orEmpty()
+        } else {
+            ""
+        }
         val resId = node.viewIdResourceName?.substringAfterLast('/').orEmpty()
         val interactive = node.isClickable || node.isEditable || node.isCheckable || node.isScrollable
 
-        if (node.isVisibleToUser && (text.isNotEmpty() || desc.isNotEmpty() || interactive)) {
+        if ((node.isVisibleToUser || relaxVisibility) && (text.isNotEmpty() || desc.isNotEmpty() || interactive)) {
             val rect = Rect()
             node.getBoundsInScreen(rect)
-            if (rect.width() > 0 && rect.height() > 0) {
+            val withinDisplay = displayBounds == null ||
+                (rect.right > 0 && rect.bottom > 0 && rect.left < displayBounds.right && rect.top < displayBounds.bottom)
+            if (rect.width() > 0 && rect.height() > 0 && withinDisplay) {
                 val obj = JSONObject()
                 obj.put("i", out.length())
                 if (text.isNotEmpty()) obj.put("text", text.take(120))
@@ -302,7 +464,7 @@ class AgyAccessibilityService : AccessibilityService() {
             if (out.length() >= maxNodes || visited[0] >= MAX_VISITED_NODES) break
             val child = node.getChild(i) ?: continue
             try {
-                collectNodes(child, out, maxNodes, depth + 1, visited)
+                collectNodes(child, out, maxNodes, depth + 1, visited, relaxVisibility, displayBounds)
             } finally {
                 safeRecycle(child)
             }

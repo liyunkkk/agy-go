@@ -77,6 +77,7 @@ class SessionsState {
     this.archivedIds = const [],
     this.deletedIds = const [],
     this.customTitles = const {},
+    this.autoTitles = const {},
     this.sessionWorkspaces = const {},
     this.sessionCreatedAt = const {},
   });
@@ -92,6 +93,10 @@ class SessionsState {
   /// even when an ACP engine does not advertise `session/delete`.
   final List<String> deletedIds;
   final Map<String, String> customTitles;
+
+  /// Persisted locally derived titles used only when no manual rename or
+  /// non-generic server title is present.
+  final Map<String, String> autoTitles;
 
   /// Persisted `sessionId -> normalized workspace cwd` mapping so every
   /// conversation reliably matches its owning workspace scope.
@@ -113,6 +118,13 @@ class SessionsState {
     final custom = customTitles[s.sessionId]?.trim();
     if (custom != null && custom.isNotEmpty) return custom;
     final raw = s.title?.trim();
+    if (raw != null &&
+        raw.isNotEmpty &&
+        !SessionsController.isUntitledRawTitle(raw)) {
+      return raw;
+    }
+    final auto = autoTitles[s.sessionId]?.trim();
+    if (auto != null && auto.isNotEmpty) return auto;
     if (raw != null && raw.isNotEmpty) return raw;
     return '新对话';
   }
@@ -139,6 +151,7 @@ class SessionsState {
     List<String>? archivedIds,
     List<String>? deletedIds,
     Map<String, String>? customTitles,
+    Map<String, String>? autoTitles,
     Map<String, String>? sessionWorkspaces,
     Map<String, DateTime>? sessionCreatedAt,
   }) => SessionsState(
@@ -152,6 +165,7 @@ class SessionsState {
     archivedIds: archivedIds ?? this.archivedIds,
     deletedIds: deletedIds ?? this.deletedIds,
     customTitles: customTitles ?? this.customTitles,
+    autoTitles: autoTitles ?? this.autoTitles,
     sessionWorkspaces: sessionWorkspaces ?? this.sessionWorkspaces,
     sessionCreatedAt: sessionCreatedAt ?? this.sessionCreatedAt,
   );
@@ -263,6 +277,12 @@ class SessionsController extends Notifier<SessionsState> {
             if (e.key is String && e.value is String)
               e.key as String: e.value as String,
       };
+      final diskAutoTitles = <String, String>{
+        if (map['autoTitles'] is Map)
+          for (final e in (map['autoTitles'] as Map).entries)
+            if (e.key is String && e.value is String)
+              e.key as String: e.value as String,
+      };
       final diskPinned =
           (map['pinned'] as List?)?.whereType<String>().toList() ?? const [];
       final diskArchived =
@@ -285,6 +305,7 @@ class SessionsController extends Notifier<SessionsState> {
           ],
           deletedIds: deletedSet.toList(),
           customTitles: {...diskTitles, ...state.customTitles},
+          autoTitles: {...diskAutoTitles, ...state.autoTitles},
           sessionWorkspaces: {...diskWorkspaces, ...state.sessionWorkspaces},
           sessionCreatedAt: {...diskCreatedAt, ...state.sessionCreatedAt},
         ),
@@ -304,6 +325,7 @@ class SessionsController extends Notifier<SessionsState> {
       'archived': state.archivedIds,
       'deleted': state.deletedIds,
       'titles': state.customTitles,
+      'autoTitles': state.autoTitles,
       'sessionWorkspaces': state.sessionWorkspaces,
       'sessionCreatedAt': {
         for (final e in state.sessionCreatedAt.entries)
@@ -663,13 +685,36 @@ class SessionsController extends Notifier<SessionsState> {
     await _saveMeta();
   }
 
-  static bool _isUntitledRawTitle(String? raw) {
+  /// Automatically derives and stores a concise session title from the user's
+  /// first prompt as a fallback used when neither a manual rename (`customTitles`)
+  /// nor a non-generic server title is present. Never overwrites manual renames.
+  Future<void> applyAutoTitleIfNeeded(
+    String sessionId,
+    String userPrompt,
+  ) async {
+    final derived = deriveAutoSessionTitle(userPrompt);
+    if (derived.isEmpty) return;
+    final key = _prefsKey;
+    await _metaReady;
+    if (!ref.mounted || _prefsKey != key) return;
+    final custom = state.customTitles[sessionId]?.trim();
+    if (custom != null && custom.isNotEmpty) return;
+    final existingAuto = state.autoTitles[sessionId]?.trim();
+    if (existingAuto != null && existingAuto.isNotEmpty) return;
+    final nextAuto = Map<String, String>.from(state.autoTitles)
+      ..[sessionId] = derived;
+    _setState(state.copyWith(autoTitles: nextAuto));
+    await _saveMeta();
+  }
+
+  static bool isUntitledRawTitle(String? raw) {
     final clean = raw?.trim() ?? '';
     if (clean.isEmpty) return true;
     final lower = clean.toLowerCase();
     return lower == 'untitled conversation' ||
         lower == '(untitled)' ||
         lower == 'untitled' ||
+        lower == 'new chat' ||
         clean == '新对话';
   }
 
@@ -684,7 +729,7 @@ class SessionsController extends Notifier<SessionsState> {
     if (busyIds.contains(id) || state.isPinned(id)) return false;
     final custom = state.customTitles[id]?.trim();
     if (custom != null && custom.isNotEmpty) return false;
-    return _isUntitledRawTitle(session.title);
+    return isUntitledRawTitle(session.title);
   }
 
   List<AcpSessionInfo> findEmptyUntitledSessions({
@@ -714,7 +759,7 @@ class SessionsController extends Notifier<SessionsState> {
     };
     final knownNonEmptyIds = <String>{
       for (final s in state.sessions)
-        if (!_isUntitledRawTitle(s.title)) s.sessionId,
+        if (!isUntitledRawTitle(s.title)) s.sessionId,
     };
 
     final discovered = <String>{

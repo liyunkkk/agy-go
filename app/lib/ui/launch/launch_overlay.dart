@@ -190,10 +190,8 @@ class _LaunchOverlayState extends ConsumerState<LaunchOverlay>
         final scale = 1.0 + exitT * 0.045;
         final introScale = reduced
             ? 1.0
-            : Curves.easeOutBack.transform(_intro.value).clamp(0.86, 1.04);
-        final introFade = reduced
-            ? 1.0
-            : Curves.easeOut.transform(_intro.value).clamp(0.0, 1.0);
+            : Curves.easeOutBack.transform(_intro.value).clamp(0.94, 1.03);
+        const introFade = 1.0;
         final phase = reduced ? 0.0 : _orbit.value;
 
         return IgnorePointer(

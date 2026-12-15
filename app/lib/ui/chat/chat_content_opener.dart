@@ -20,6 +20,7 @@ import '../common/brief_notice.dart';
 import '../shell/page_frame.dart';
 import '../theme/theme.dart';
 import '../workspace/workspace_screen.dart';
+import 'rich_file_preview.dart';
 import 'tool_format.dart';
 
 enum ChatLinkKind {
@@ -111,6 +112,8 @@ const _kBinaryExtensions = <String>{
 
 const _kMarkdownExtensions = <String>{'md', 'markdown', 'mdx'};
 const _kHtmlExtensions = <String>{'html', 'htm'};
+const _kCsvExtensions = <String>{'csv', 'tsv'};
+const _kZipExtensions = <String>{'zip', 'jar'};
 
 final _kSchemeRe = RegExp(r'^([a-zA-Z][a-zA-Z0-9+.-]*):');
 final _kLineFragmentRe = RegExp(
@@ -138,6 +141,12 @@ bool isMarkdownFilePath(String path) =>
 
 bool isHtmlFilePath(String path) =>
     _kHtmlExtensions.contains(_extensionOf(path));
+
+bool isCsvFilePath(String path) =>
+    _kCsvExtensions.contains(_extensionOf(path));
+
+bool isZipFilePath(String path) =>
+    _kZipExtensions.contains(_extensionOf(path));
 
 String _basenameOf(String path) {
   final trimmed = path.endsWith('/') && path.length > 1
@@ -403,7 +412,8 @@ Future<void> openChatTarget(
     case ChatLinkKind.imageFile:
       final path = target.resolvedPath!;
       final isRemote = !ref.read(hostsProvider).active.isLocal;
-      if (!isRemote) {
+      final isSaf = !isRemote && isSafGuestPath(path);
+      if (!isRemote && !isSaf) {
         if (!await File(path).exists()) {
           if (context.mounted) {
             showBriefNotice(context, '未找到图片：${target.displayName}');
@@ -440,11 +450,12 @@ Future<void> openChatTarget(
     case ChatLinkKind.localFile:
       final path = target.resolvedPath!;
       final isRemote = !ref.read(hostsProvider).active.isLocal;
+      final isSaf = !isRemote && isSafGuestPath(path);
       final label = (title != null && title.trim().isNotEmpty && title != rawTarget)
           ? title.trim()
           : target.displayName;
 
-      if (!isRemote) {
+      if (!isRemote && !isSaf) {
         if (await Directory(path).exists()) {
           if (!context.mounted) return;
           unawaited(ref.read(workspaceProvider.notifier).openDirectory(path));
@@ -460,12 +471,15 @@ Future<void> openChatTarget(
           return;
         }
         if (!context.mounted) return;
-        if (isLikelyBinaryFilePath(path)) {
+        if (isLikelyBinaryFilePath(path) && !isZipFilePath(path)) {
           await _openLocalExternal(context, ref, path);
           return;
         }
-      } else if (isLikelyBinaryFilePath(path)) {
-        showBriefNotice(context, '远程二进制文件暂不支持内置预览：${target.displayName}');
+      } else if (isLikelyBinaryFilePath(path) && !(isSaf && isZipFilePath(path))) {
+        showBriefNotice(
+          context,
+          '${isSaf ? "SAF 外部" : "远程"}二进制文件暂不支持内置预览：${target.displayName}',
+        );
         return;
       }
 
@@ -477,7 +491,7 @@ Future<void> openChatTarget(
             title: label.isNotEmpty ? label : path,
             workspaceCwd: effectiveCwd,
             highlightLine: effectiveLine,
-            isRemote: isRemote,
+            isRemote: isRemote || isSaf,
           ),
         ),
       );
@@ -1288,11 +1302,15 @@ class ChatFileViewerPage extends ConsumerStatefulWidget {
 class _ChatFileViewerPageState extends ConsumerState<ChatFileViewerPage> {
   final ScrollController _scrollCtrl = ScrollController();
   _LoadedFilePayload? _doc;
+  ParsedCsvTable? _csvTable;
+  List<ZipPreviewEntry>? _zipEntries;
+  int _zipTotalBytes = 0;
   String? _error;
   bool _loading = true;
   bool _wrapLines = true;
   bool _didJumpToHighlight = false;
   late bool _renderMarkdown = isMarkdownFilePath(widget.filePath);
+  late bool _renderCsvTable = isCsvFilePath(widget.filePath);
 
   @override
   void initState() {
@@ -1307,7 +1325,33 @@ class _ChatFileViewerPageState extends ConsumerState<ChatFileViewerPage> {
   }
 
   Future<void> _load() async {
+    setState(() {
+      _loading = true;
+      _error = null;
+    });
     try {
+      if (isZipFilePath(widget.filePath) &&
+          (!widget.isRemote || isSafGuestPath(widget.filePath))) {
+        final Uint8List bytes;
+        if (isSafGuestPath(widget.filePath)) {
+          bytes = await ref
+              .read(workspaceProvider.notifier)
+              .readFileBytes(widget.filePath, maxBytes: 16 * 1024 * 1024);
+        } else {
+          bytes = await File(widget.filePath).readAsBytes();
+        }
+        final entries = readZipDirectoryEntries(bytes);
+        if (!mounted) return;
+        setState(() {
+          _zipEntries = entries;
+          _zipTotalBytes = bytes.length;
+          _doc = null;
+          _csvTable = null;
+          _loading = false;
+        });
+        return;
+      }
+
       final _LoadedFilePayload payload;
       if (widget.isRemote) {
         final text = await ref
@@ -1334,9 +1378,18 @@ class _ChatFileViewerPageState extends ConsumerState<ChatFileViewerPage> {
       final autoMarkdown = isMarkdownFilePath(widget.filePath) &&
           !payload.truncated &&
           payload.totalBytes <= _kMaxAutoMarkdownBytes;
+      final isCsv = isCsvFilePath(widget.filePath);
+      ParsedCsvTable? csvTable;
+      if (isCsv && !payload.truncated && payload.totalBytes <= 512 * 1024) {
+        final delim = _extensionOf(widget.filePath) == 'tsv' ? '\t' : ',';
+        csvTable = parseCsvTable(payload.content, delimiter: delim);
+      }
       setState(() {
         _doc = payload;
+        _csvTable = csvTable;
+        _zipEntries = null;
         _renderMarkdown = autoMarkdown;
+        _renderCsvTable = csvTable != null;
         _loading = false;
       });
       _scheduleJumpToHighlight(payload.lines.length);
@@ -1371,6 +1424,8 @@ class _ChatFileViewerPageState extends ConsumerState<ChatFileViewerPage> {
     final dsh = DshColors.of(context);
     final scheme = theme.colorScheme;
     final doc = _doc;
+    final zipEntries = _zipEntries;
+    final csvTable = _csvTable;
     final shownPath = displayToolPath(
       widget.filePath,
       workspaceCwd: widget.workspaceCwd,
@@ -1448,8 +1503,14 @@ class _ChatFileViewerPageState extends ConsumerState<ChatFileViewerPage> {
       title: widget.title,
       showLargeTitle: false,
       controller: _scrollCtrl,
-      selectableBody: doc != null && !_renderMarkdown && _wrapLines,
+      selectableBody:
+          doc != null && !_renderMarkdown && !_renderCsvTable && _wrapLines,
       actions: [
+        GlassIconButton(
+          icon: AppIcons.refresh,
+          tooltip: '重新读取文件',
+          onPressed: _loading ? null : () => unawaited(_load()),
+        ),
         if (isMd && doc != null)
           GlassIconButton(
             icon: _renderMarkdown ? AppIcons.code : AppIcons.preview,
@@ -1457,7 +1518,14 @@ class _ChatFileViewerPageState extends ConsumerState<ChatFileViewerPage> {
             onPressed: () =>
                 setState(() => _renderMarkdown = !_renderMarkdown),
           ),
-        if (!_renderMarkdown && doc != null)
+        if (csvTable != null && doc != null)
+          GlassIconButton(
+            icon: _renderCsvTable ? AppIcons.code : AppIcons.preview,
+            tooltip: _renderCsvTable ? '查看原始文本' : '表格视图',
+            onPressed: () =>
+                setState(() => _renderCsvTable = !_renderCsvTable),
+          ),
+        if (!_renderMarkdown && !_renderCsvTable && doc != null)
           GlassIconButton(
             icon: AppIcons.wrapLines,
             tooltip: _wrapLines ? '取消自动换行' : '开启自动换行',
@@ -1473,6 +1541,35 @@ class _ChatFileViewerPageState extends ConsumerState<ChatFileViewerPage> {
                 context,
                 doc.truncated ? '已复制已加载的预览内容' : '已复制文件内容',
               );
+            },
+          ),
+        if (canOpenExternal)
+          GlassIconButton(
+            icon: AppIcons.download,
+            tooltip: '保存到下载目录',
+            onPressed: () async {
+              try {
+                await ref
+                    .read(systemToolsProvider.notifier)
+                    .saveFileToDownloads(widget.filePath);
+                if (context.mounted) showBriefNotice(context, '已保存至 Download/AGY-Go');
+              } catch (e) {
+                if (context.mounted) showBriefNotice(context, '保存失败：$e');
+              }
+            },
+          ),
+        if (canOpenExternal)
+          GlassIconButton(
+            icon: AppIcons.share,
+            tooltip: '分享文件',
+            onPressed: () async {
+              try {
+                await ref
+                    .read(systemToolsProvider.notifier)
+                    .shareLocalFile(widget.filePath, title: widget.title);
+              } catch (e) {
+                if (context.mounted) showBriefNotice(context, '分享失败：$e');
+              }
             },
           ),
         if (canOpenExternal)
@@ -1527,7 +1624,38 @@ class _ChatFileViewerPageState extends ConsumerState<ChatFileViewerPage> {
               ),
             ),
           )
-        else if (doc != null) ...[
+        else if (zipEntries != null) ...[
+          SliverPadding(
+            padding: const EdgeInsets.fromLTRB(16, 4, 16, 8),
+            sliver: SliverToBoxAdapter(
+              child: Row(
+                children: [
+                  Expanded(
+                    child: Text(
+                      shownPath,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: AppType.monoLabel(color: dsh.textTertiary),
+                    ),
+                  ),
+                  const SizedBox(width: 8),
+                  Text(
+                    _formatCompactByteSize(_zipTotalBytes),
+                    style: AppType.monoLabel(
+                      color: dsh.textTertiary.withValues(alpha: 0.78),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ),
+          SliverPadding(
+            padding: const EdgeInsets.fromLTRB(12, 0, 12, 32),
+            sliver: SliverToBoxAdapter(
+              child: ZipDirectoryPreviewView(entries: zipEntries),
+            ),
+          ),
+        ] else if (doc != null) ...[
           SliverPadding(
             padding: const EdgeInsets.fromLTRB(16, 4, 16, 4),
             sliver: SliverToBoxAdapter(
@@ -1662,7 +1790,14 @@ class _ChatFileViewerPageState extends ConsumerState<ChatFileViewerPage> {
                 ),
               ),
             ),
-          if (_renderMarkdown)
+          if (_renderCsvTable && csvTable != null)
+            SliverPadding(
+              padding: const EdgeInsets.fromLTRB(12, 4, 12, 32),
+              sliver: SliverToBoxAdapter(
+                child: CsvTablePreviewView(table: csvTable),
+              ),
+            )
+          else if (_renderMarkdown)
             SliverPadding(
               padding: const EdgeInsets.fromLTRB(16, 4, 16, 32),
               sliver: SliverToBoxAdapter(

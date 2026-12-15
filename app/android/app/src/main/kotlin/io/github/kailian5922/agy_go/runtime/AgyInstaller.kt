@@ -97,12 +97,22 @@ class AgyInstaller(private val context: Context) {
     val droidspacesDir: File get() = File(runtimeRoot, "droidspaces")
     val droidspacesVersionFile: File get() = File(droidspacesDir, "version.json")
 
+    // Appine Debian 13 (trixie) runtime layout (all inside runtimeRoot so reset(keepHome=true) keeps ~/.gemini).
+    val appineDir: File get() = File(runtimeRoot, "appine")
+    val appineBinDir: File get() = File(appineDir, "bin")
+    val appineBinary: File get() = File(appineBinDir, "appine-run")
+    val appineStoreDir: File get() = File(appineDir, "store")
+    val appineVersionFile: File get() = File(appineDir, "version.json")
+
     fun primaryAbi(): String = Build.SUPPORTED_ABIS.firstOrNull() ?: "unknown"
 
     fun nativePlatformForDevice(): String? {
         val abis = Build.SUPPORTED_ABIS
         return if (abis.any { it == "arm64-v8a" }) "android_arm64" else null
     }
+
+    fun appinePlatformForDevice(): String? =
+        if (AppineRuntime.isSupportedOnDevice()) "linux_arm64" else null
 
     fun prootPlatformForDevice(): String? {
         val abis = Build.SUPPORTED_ABIS
@@ -130,6 +140,35 @@ class AgyInstaller(private val context: Context) {
             else -> null
         }
     }
+
+    fun isAppineSupportedOnDevice(): Boolean = AppineRuntime.isSupportedOnDevice()
+
+    fun isAppineBundledInApk(): Boolean {
+        val nativeDir = File(context.applicationInfo.nativeLibraryDir)
+        return File(nativeDir, AppineRuntime.BUNDLED_RUNNER_LIB_NAME).isFile
+    }
+
+    fun isAppineRootfsBundledInApk(): Boolean {
+        return try {
+            context.assets.open(AppineRuntime.BUNDLED_ROOTFS_ASSET).use { true }
+        } catch (_: Throwable) {
+            false
+        }
+    }
+
+    fun resolveAppineExecutable(): File? {
+        if (appineBinary.isFile && appineBinary.canExecute()) return appineBinary
+        val bundled = File(context.applicationInfo.nativeLibraryDir, AppineRuntime.BUNDLED_RUNNER_LIB_NAME)
+        return if (bundled.isFile && bundled.canExecute()) bundled else null
+    }
+
+    fun isAppineStoreReady(): Boolean =
+        appineStoreDir.isDirectory && File(appineStoreDir, "meta.db").isFile
+
+    fun isAppineInstalled(): Boolean =
+        resolveAppineExecutable() != null && isAppineStoreReady() && appineVersionFile.isFile
+
+    fun isAppineAvailable(): Boolean = isAppineInstalled()
 
     fun isProotSupportedOnDevice(): Boolean = prootPlatformForDevice() != null
 
@@ -175,22 +214,47 @@ class AgyInstaller(private val context: Context) {
 
     fun isProotAvailable(): Boolean = isProotInstalled()
 
-    fun installedInfo(): InstalledInfo? = installedInfo(forProot = false)
+    fun isInstalled(backend: RuntimeBackend): Boolean = when (backend) {
+        RuntimeBackend.APPINE -> isAppineInstalled()
+        RuntimeBackend.PROOT -> isProotInstalled()
+        RuntimeBackend.NATIVE_BIONIC -> agyBinary.exists() && agyBinary.canExecute()
+    }
 
-    fun installedInfo(forProot: Boolean): InstalledInfo? {
-        if (forProot) {
-            if (!isProotInstalled()) return null
-            val binPath = if (prootAgyBinary.isFile) {
-                prootAgyBinary.absolutePath
+    fun installedInfo(): InstalledInfo? = installedInfo(RuntimeBackend.NATIVE_BIONIC)
+
+    fun installedInfo(forProot: Boolean): InstalledInfo? =
+        installedInfo(if (forProot) RuntimeBackend.PROOT else RuntimeBackend.NATIVE_BIONIC)
+
+    fun installedInfo(backend: RuntimeBackend): InstalledInfo? = when (backend) {
+        RuntimeBackend.APPINE -> {
+            if (!isAppineInstalled()) {
+                null
             } else {
-                legacyProotAgyBinary.absolutePath
+                val fallbackPlatform = appinePlatformForDevice() ?: "linux_arm64"
+                readInstalledMeta(appineVersionFile, fallbackPlatform, AppineRuntime.GUEST_AGY_PATH)
             }
-            val fallbackPlatform = prootPlatformForDevice() ?: "linux_arm64"
-            return readInstalledMeta(prootVersionFile, fallbackPlatform, binPath)
         }
-        if (!agyBinary.exists() || !agyBinary.canExecute()) return null
-        val fallbackPlatform = nativePlatformForDevice() ?: "android_arm64"
-        return readInstalledMeta(versionFile, fallbackPlatform, agyBinary.absolutePath)
+        RuntimeBackend.PROOT -> {
+            if (!isProotInstalled()) {
+                null
+            } else {
+                val binPath = if (prootAgyBinary.isFile) {
+                    prootAgyBinary.absolutePath
+                } else {
+                    legacyProotAgyBinary.absolutePath
+                }
+                val fallbackPlatform = prootPlatformForDevice() ?: "linux_arm64"
+                readInstalledMeta(prootVersionFile, fallbackPlatform, binPath)
+            }
+        }
+        RuntimeBackend.NATIVE_BIONIC -> {
+            if (!agyBinary.exists() || !agyBinary.canExecute()) {
+                null
+            } else {
+                val fallbackPlatform = nativePlatformForDevice() ?: "android_arm64"
+                readInstalledMeta(versionFile, fallbackPlatform, agyBinary.absolutePath)
+            }
+        }
     }
 
     private fun readInstalledMeta(
@@ -226,12 +290,13 @@ class AgyInstaller(private val context: Context) {
         return ReleaseManifest(platform, version, url, sha512)
     }
 
-    fun installOrUpdate(listener: ProgressListener, forProot: Boolean = false): InstalledInfo {
-        return if (forProot) {
-            installProotEnvironment(listener)
-        } else {
-            installNativeBinary(listener)
-        }
+    fun installOrUpdate(listener: ProgressListener, forProot: Boolean = false): InstalledInfo =
+        installOrUpdate(listener, if (forProot) RuntimeBackend.PROOT else RuntimeBackend.NATIVE_BIONIC)
+
+    fun installOrUpdate(listener: ProgressListener, backend: RuntimeBackend): InstalledInfo = when (backend) {
+        RuntimeBackend.APPINE -> installAppineEnvironment(listener)
+        RuntimeBackend.PROOT -> installProotEnvironment(listener)
+        RuntimeBackend.NATIVE_BIONIC -> installNativeBinary(listener)
     }
 
     fun installNativeBinary(listener: ProgressListener): InstalledInfo {
@@ -419,6 +484,216 @@ class AgyInstaller(private val context: Context) {
             return InstalledInfo(manifest.version, manifest.platform, prootAgyBinary.absolutePath)
         } finally {
             deleteRecursivelyNoFollow(stagingDir)
+        }
+    }
+
+    /**
+     * Installs or updates the Appine Debian 13 ("trixie") runtime backend:
+     *  1. Locates the bundled or installed `libappine_run.so` (`agy-appine-runner`).
+     *  2. Imports Debian 13 (`trixie`) arm64 rootfs from APK assets or SHA-256 verified download
+     *     into Appine's SQLite inode store (`filesDir/runtime/appine/store`).
+     *  3. Writes `/etc/resolv.conf` (`127.0.0.53`), `/etc/hosts`, Debian `trixie` APT sources,
+     *     `/etc/profile.d/agy-appine.sh`, and Android system CA certificates into the store.
+     *  4. Reuses the official Google `linux_arm64` `agy` manifest + SHA-512 verification + tar.gz
+     *     extraction pipeline and stream-imports `agy` into `/usr/local/bin/agy` inside the store.
+     */
+    fun installAppineEnvironment(listener: ProgressListener): InstalledInfo {
+        if (!isAppineSupportedOnDevice()) {
+            throw UnsupportedOperationException(
+                "Appine Debian 13 需要 Android 11+ (API ${AppineRuntime.MIN_ANDROID_API}+) 与 arm64-v8a 设备" +
+                    "（当前 API ${Build.VERSION.SDK_INT} · ABI ${primaryAbi()}）。请切换至原生运行或 PRoot Ubuntu 模式。",
+            )
+        }
+        val linuxPlatform = appinePlatformForDevice() ?: "linux_arm64"
+        ensureDirectories()
+        appineBinDir.mkdirs()
+
+        val stagingDir = File(context.cacheDir, "agy-appine-staging").apply {
+            deleteRecursivelyNoFollow(this)
+            mkdirs()
+        }
+
+        try {
+            // Stage 1: Locate Appine runner executable (bundled libappine_run.so or local copy).
+            val runnerExe = ensureAppineRunner(listener)
+
+            // Stage 2: Import Debian 13 (trixie) rootfs into Appine inode store (idempotent).
+            val rootfsSource = ensureAppineDebian13Store(runnerExe, stagingDir, listener)
+
+            // Stage 3: Configure DNS (127.0.0.53), hosts, Debian trixie apt sources, and Android CAs.
+            configureAppineDebian13Store(runnerExe, stagingDir, listener)
+
+            // Stage 4: Reuse existing Google official Linux `agy` download, SHA-512 verify, and extract.
+            listener.onProgress("manifest", 0.66, "正在获取官方 Linux 版 agy 清单 ($linuxPlatform)…")
+            listener.onLog("[appine-installer] fetching manifest for $linuxPlatform")
+            val manifest = fetchManifest(linuxPlatform)
+            listener.onLog("[appine-installer] latest Linux agy: ${manifest.version}")
+
+            val agyArchive = File(stagingDir, "agy-linux.tar.gz")
+            val extractedAgy = File(stagingDir, "antigravity-linux")
+            downloadAndHash(
+                urlString = manifest.url,
+                dest = agyArchive,
+                expectedHash = manifest.sha512,
+                algorithm = "SHA-512",
+                progressStart = 0.68,
+                progressEnd = 0.90,
+                label = "Linux agy ${manifest.version}",
+                listener = listener,
+            )
+
+            listener.onProgress("extract", 0.92, "正在解压并写入 Linux 版 agy ${manifest.version}…")
+            extractBinaryFromTarGz(agyArchive, extractedAgy)
+            listener.onLog("[appine-installer] importing agy (${extractedAgy.length()} B) into Appine store")
+            AppineRuntime.runRunnerTool(
+                runnerExe = runnerExe,
+                args = listOf(
+                    "--rootfs", appineStoreDir.absolutePath,
+                    "--import-file", "${extractedAgy.absolutePath}:${AppineRuntime.GUEST_AGY_PATH}:0755",
+                ),
+                timeoutSec = 180L,
+            )
+
+            listener.onProgress("finalize", 0.98, "正在激活 Appine Debian 13 环境…")
+            writeVersionMeta(
+                appineVersionFile,
+                manifest,
+                extra = mapOf(
+                    "backend" to RuntimeBackend.APPINE.wireValue,
+                    "distro" to "debian-13-${AppineRuntime.DEBIAN13_CODENAME}",
+                    "appineVersion" to AppineRuntime.APPINE_VERSION,
+                    "appineCommit" to AppineRuntime.APPINE_COMMIT,
+                    "rootfsSource" to rootfsSource,
+                ),
+            )
+
+            listener.onProgress("done", 1.0, "Appine Debian 13 + agy ${manifest.version} 已就绪")
+            listener.onLog("[appine-installer] ready at ${appineStoreDir.absolutePath}")
+            return InstalledInfo(manifest.version, manifest.platform, AppineRuntime.GUEST_AGY_PATH)
+        } finally {
+            deleteRecursivelyNoFollow(stagingDir)
+        }
+    }
+
+    private fun ensureAppineRunner(listener: ProgressListener): File {
+        resolveAppineExecutable()?.let { exe ->
+            listener.onLog("[appine-installer] using runner at ${exe.absolutePath}")
+            return exe
+        }
+        throw IOException(
+            "当前 APK 未内置 Appine 引擎（缺少 ${AppineRuntime.BUNDLED_RUNNER_LIB_NAME}）。" +
+                "请使用 ./runtime/build-appine.sh 构建包含 Appine 的安装包，或暂且切换为 PRoot Ubuntu / 原生运行模式。",
+        )
+    }
+
+    private fun ensureAppineDebian13Store(
+        runnerExe: File,
+        stagingDir: File,
+        listener: ProgressListener,
+    ): String {
+        if (isAppineStoreReady()) {
+            listener.onLog("[appine-installer] Debian 13 store already ready at ${appineStoreDir.absolutePath}")
+            return "existing"
+        }
+
+        val tarball = File(stagingDir, "debian13-trixie-arm64.tar.gz")
+        val sourceLabel: String
+        val bundledStream = try {
+            context.assets.open(AppineRuntime.BUNDLED_ROOTFS_ASSET)
+        } catch (_: Throwable) {
+            null
+        }
+        if (bundledStream != null) {
+            listener.onProgress("rootfs", 0.14, "正在读取内置 Debian 13 (trixie) 镜像…")
+            listener.onLog("[appine-installer] staging bundled ${AppineRuntime.BUNDLED_ROOTFS_ASSET}")
+            bundledStream.use { input ->
+                FileOutputStream(tarball).use { output -> input.copyTo(output) }
+            }
+            sourceLabel = "bundled-appine-debian13.tar.gz"
+        } else {
+            listener.onProgress("rootfs", 0.10, "正在下载 Debian 13 (trixie) 官方镜像 (~50 MB)…")
+            listener.onLog("[appine-installer] downloading ${AppineRuntime.DEBIAN13_ROOTFS_URL}")
+            downloadAndHash(
+                urlString = AppineRuntime.DEBIAN13_ROOTFS_URL,
+                dest = tarball,
+                expectedHash = AppineRuntime.DEBIAN13_ROOTFS_SHA256,
+                algorithm = "SHA-256",
+                progressStart = 0.10,
+                progressEnd = 0.44,
+                label = "Debian 13 (trixie) arm64",
+                listener = listener,
+            )
+            sourceLabel = "debuerreotype-trixie-${AppineRuntime.DEBIAN13_COMMIT.take(12)}"
+        }
+
+        listener.onProgress("import-rootfs", 0.48, "正在导入 Debian 13 到 Appine 文件存储…")
+        val storeTmp = File(appineDir, "store.new").apply {
+            deleteRecursivelyNoFollow(this)
+            mkdirs()
+        }
+        try {
+            val out = AppineRuntime.runRunnerTool(
+                runnerExe = runnerExe,
+                args = listOf(
+                    "--rootfs", storeTmp.absolutePath,
+                    "--import", tarball.absolutePath,
+                ),
+                timeoutSec = 240L,
+            )
+            if (out.isNotBlank()) {
+                listener.onLog("[appine-installer] ${out.trim()}")
+            }
+            if (appineStoreDir.exists()) {
+                deleteRecursivelyNoFollow(appineStoreDir)
+            }
+            if (!storeTmp.renameTo(appineStoreDir)) {
+                throw IOException("无法激活 Appine Debian 13 存储目录")
+            }
+        } catch (t: Throwable) {
+            deleteRecursivelyNoFollow(storeTmp)
+            throw t
+        }
+        listener.onLog("[appine-installer] Debian 13 store imported at ${appineStoreDir.absolutePath}")
+        return sourceLabel
+    }
+
+    private fun configureAppineDebian13Store(
+        runnerExe: File,
+        stagingDir: File,
+        listener: ProgressListener,
+    ) {
+        listener.onProgress("configure", 0.58, "正在配置 Debian 13 DNS、APT 源与系统证书…")
+        val filesToWrite = listOf(
+            "/etc/resolv.conf:0644" to AppineRuntime.DEBIAN13_RESOLV_CONF,
+            "/etc/hosts:0644" to AppineRuntime.DEBIAN13_HOSTS,
+            "/etc/apt/sources.list.d/debian.sources:0644" to AppineRuntime.DEBIAN13_APT_SOURCES,
+            "/etc/apt/apt.conf.d/99agy-appine:0644" to AppineRuntime.DEBIAN13_APT_CONF,
+            "/etc/profile.d/agy-appine.sh:0644" to AppineRuntime.DEBIAN13_PROFILE_SCRIPT,
+        )
+        for ((spec, content) in filesToWrite) {
+            AppineRuntime.runRunnerTool(
+                runnerExe = runnerExe,
+                args = listOf(
+                    "--rootfs", appineStoreDir.absolutePath,
+                    "--write-file", spec,
+                ),
+                stdinBytes = content.toByteArray(Charsets.UTF_8),
+                timeoutSec = 60L,
+            )
+        }
+
+        val caTemp = File(stagingDir, "ca-certificates.crt")
+        val certCount = exportAndroidCaBundle(caTemp)
+        if (certCount > 0 && caTemp.isFile) {
+            AppineRuntime.runRunnerTool(
+                runnerExe = runnerExe,
+                args = listOf(
+                    "--rootfs", appineStoreDir.absolutePath,
+                    "--import-file", "${caTemp.absolutePath}:/etc/ssl/certs/ca-certificates.crt:0644",
+                ),
+                timeoutSec = 60L,
+            )
+            listener.onLog("[appine-installer] synced $certCount Android CA certs into Debian 13 store")
         }
     }
 
@@ -822,6 +1097,7 @@ class AgyInstaller(private val context: Context) {
         binDir.mkdirs()
         homeDir.mkdirs()
         workspaceDir.mkdirs()
+        File(homeDir, ".cache/tmp").mkdirs()
         File(context.cacheDir, "tmp").mkdirs()
         ensureShellShims()
     }

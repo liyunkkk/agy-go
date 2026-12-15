@@ -152,9 +152,10 @@ class _ActivityStripState extends ConsumerState<ActivityStrip> {
           )
         : null;
 
+    final allPlanDone = totalPlan > 0 && donePlan >= totalPlan;
     final primaryText = health != null
         ? health.pillText
-        : '计划完成 $donePlan/$totalPlan';
+        : (allPlanDone ? '计划完成' : '计划进度');
     final isWarnTone =
         health != null &&
         (health.tone == TurnHealthTone.waitingApproval ||
@@ -169,89 +170,151 @@ class _ActivityStripState extends ConsumerState<ActivityStrip> {
         (chat.isBusy || hasPendingApproval) && chat.startedAt != null
         ? _formatElapsed(chat.startedAt!)
         : null;
+    final planProgress = totalPlan > 0
+        ? (donePlan / totalPlan).clamp(0.0, 1.0)
+        : 0.0;
+    final progressTint = isWarnTone
+        ? dsh.warning
+        : (allPlanDone && !chat.isBusy ? dsh.success : scheme.primary);
 
-    final capsule = SmoothSize(
-      duration: AppMotion.of(context, AppMotion.quick),
-      child: GlassSurface(
-        tier: GlassTier.chrome,
-        stadium: widget.inline && totalPlan == 0,
-        borderRadius: widget.inline && totalPlan == 0
-            ? null
-            : AppShape.radiusLg,
-        onTap: () => unawaited(showPlanAndActivitySheet(context, ref)),
-        child: Padding(
-            padding: EdgeInsets.symmetric(
-              horizontal: widget.inline ? 11 : 13,
-              vertical: widget.inline ? 6 : 8,
+    final headerRow = Row(
+      children: [
+        StatusDot(tone: dotTone, size: 7),
+        const SizedBox(width: 7),
+        Expanded(
+          child: Text(
+            primaryText,
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
+            style: theme.textTheme.labelMedium?.copyWith(
+              color: isWarnTone ? dsh.warning : scheme.onSurface,
+              fontWeight: FontWeight.w600,
             ),
+          ),
+        ),
+        if (speedLabel != null) ...[
+          const SizedBox(width: 6),
+          Text(
+            speedLabel,
+            style: AppType.monoLabel(
+              color: scheme.primary,
+            ).copyWith(fontSize: 10.5),
+          ),
+        ],
+        if (totalPlan > 0) ...[
+          const SizedBox(width: 6),
+          Text(
+            '$donePlan/$totalPlan',
+            style: AppType.monoLabel(
+              color: allPlanDone && !chat.isBusy
+                  ? dsh.success
+                  : scheme.primary,
+            ),
+          ),
+        ],
+        if (elapsed != null) ...[
+          const SizedBox(width: 6),
+          Text(
+            elapsed,
+            style: AppType.monoLabel(
+              color: isWarnTone ? dsh.warning : dsh.textTertiary,
+            ),
+          ),
+        ],
+        const SizedBox(width: 3),
+        Icon(
+          AppIcons.disclosure,
+          size: 13,
+          color: isWarnTone ? dsh.warning : dsh.textTertiary,
+        ),
+      ],
+    );
+
+    final Widget stripBody = widget.inline
+        ? ClipRRect(
+            borderRadius: BorderRadius.circular(999),
+            child: Stack(
+              alignment: Alignment.centerLeft,
+              children: [
+                if (totalPlan > 0)
+                  Positioned.fill(
+                    child: IgnorePointer(
+                      child: FractionallySizedBox(
+                        alignment: Alignment.centerLeft,
+                        widthFactor: planProgress,
+                        heightFactor: 1.0,
+                        child: ColoredBox(
+                          color: progressTint.withValues(
+                            alpha: allPlanDone && !chat.isBusy ? 0.07 : 0.11,
+                          ),
+                        ),
+                      ),
+                    ),
+                  ),
+                if (totalPlan > 0 && (!allPlanDone || chat.isBusy))
+                  Positioned(
+                    left: 0,
+                    right: 0,
+                    bottom: 0,
+                    height: 2,
+                    child: IgnorePointer(
+                      child: FractionallySizedBox(
+                        alignment: Alignment.centerLeft,
+                        widthFactor: planProgress,
+                        heightFactor: 1.0,
+                        child: ColoredBox(
+                          color: progressTint.withValues(alpha: 0.72),
+                        ),
+                      ),
+                    ),
+                  ),
+                ConstrainedBox(
+                  constraints: const BoxConstraints(minHeight: 32),
+                  child: Padding(
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 11,
+                      vertical: 6,
+                    ),
+                    child: headerRow,
+                  ),
+                ),
+              ],
+            ),
+          )
+        : Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 13, vertical: 8),
             child: Column(
               mainAxisSize: MainAxisSize.min,
               crossAxisAlignment: CrossAxisAlignment.stretch,
               children: [
-                Row(
-                  children: [
-                    StatusDot(tone: dotTone, size: 7),
-                    const SizedBox(width: 7),
-                    Expanded(
-                      child: Text(
-                        primaryText,
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                        style: theme.textTheme.labelMedium?.copyWith(
-                          color: isWarnTone ? dsh.warning : scheme.onSurface,
-                          fontWeight: FontWeight.w600,
-                        ),
-                      ),
-                    ),
-                    if (speedLabel != null) ...[
-                      const SizedBox(width: 6),
-                      Text(
-                        speedLabel,
-                        style: AppType.monoLabel(
-                          color: scheme.primary,
-                        ).copyWith(fontSize: 10.5),
-                      ),
-                    ],
-                    if (totalPlan > 0) ...[
-                      const SizedBox(width: 6),
-                      Text(
-                        '$donePlan/$totalPlan',
-                        style: AppType.monoLabel(color: scheme.primary),
-                      ),
-                    ],
-                    if (elapsed != null) ...[
-                      const SizedBox(width: 6),
-                      Text(
-                        elapsed,
-                        style: AppType.monoLabel(
-                          color: isWarnTone ? dsh.warning : dsh.textTertiary,
-                        ),
-                      ),
-                    ],
-                    const SizedBox(width: 3),
-                    Icon(
-                      AppIcons.disclosure,
-                      size: 13,
-                      color: isWarnTone ? dsh.warning : dsh.textTertiary,
-                    ),
-                  ],
-                ),
+                headerRow,
                 if (totalPlan > 0) ...[
                   const SizedBox(height: 5),
                   ClipRRect(
                     borderRadius: BorderRadius.circular(999),
                     child: LinearProgressIndicator(
-                      value: donePlan / totalPlan,
+                      value: planProgress,
                       minHeight: 3,
                       backgroundColor: scheme.onSurface.withValues(alpha: 0.08),
-                      color: isWarnTone ? dsh.warning : scheme.primary,
+                      color: progressTint,
                     ),
                   ),
                 ],
               ],
             ),
-          ),
-        ),
+          );
+
+    final capsule = SmoothSize(
+      duration: AppMotion.of(context, AppMotion.quick),
+      child: GlassSurface(
+        tier: GlassTier.chrome,
+        stadium: widget.inline || totalPlan == 0,
+        borderRadius: widget.inline || totalPlan == 0
+            ? null
+            : AppShape.radiusLg,
+        onTap: () => unawaited(showPlanAndActivitySheet(context, ref)),
+        child: stripBody,
+      ),
     );
 
     if (widget.inline) return capsule;

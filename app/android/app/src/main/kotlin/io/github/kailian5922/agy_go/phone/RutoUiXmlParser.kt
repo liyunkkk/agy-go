@@ -165,10 +165,12 @@ object RutoUiXmlParser {
         height: Int = 0,
         fallbackPackage: String? = null,
         maxNodes: Int = 140,
+        diagnostic: String? = null,
     ): JSONObject {
         val result = JSONObject()
         val nodes = JSONArray()
         var detectedPkg: String? = null
+        var parseError: String? = null
 
         if (xml.isNotBlank()) {
             try {
@@ -217,8 +219,8 @@ object RutoUiXmlParser {
                         }
                     }
                 }
-            } catch (_: Throwable) {
-                // Return partial nodes / fallback metadata cleanly.
+            } catch (t: Throwable) {
+                parseError = "xmlParseErr=${t.javaClass.simpleName}:${t.message}"
             }
         }
 
@@ -229,6 +231,13 @@ object RutoUiXmlParser {
         result.put("backend", "shizuku")
         result.put("nodeCount", nodes.length())
         result.put("nodes", nodes)
+        val combinedDiag = listOfNotNull(
+            diagnostic?.trim()?.takeIf { it.isNotEmpty() },
+            parseError,
+        ).joinToString(" | ")
+        if (combinedDiag.isNotEmpty() && (nodes.length() == 0 || parseError != null)) {
+            result.put("diagnostics", combinedDiag)
+        }
         return result
     }
 
@@ -302,4 +311,77 @@ object RutoUiXmlParser {
         val ambientOut = (ambientPriority + ambientParts).joinToString(" ").take(2048)
         return targetOut to ambientOut
     }
+
+    /**
+     * Escapes an XML attribute value while stripping illegal XML 1.0 control characters
+     * (commonly emitted by web/Chromium DOM nodes) so [DocumentBuilderFactory] never fails.
+     */
+    fun escapeXmlAttr(raw: String?): String {
+        if (raw.isNullOrEmpty()) return ""
+        val sb = StringBuilder(raw.length + 8)
+        var i = 0
+        while (i < raw.length) {
+            val ch = raw[i]
+            when {
+                ch == '&' -> sb.append("&amp;")
+                ch == '<' -> sb.append("&lt;")
+                ch == '>' -> sb.append("&gt;")
+                ch == '"' -> sb.append("&quot;")
+                ch == '\'' -> sb.append("&apos;")
+                ch == '\t' || ch == '\n' || ch == '\r' -> sb.append(' ')
+                ch.code < 0x20 || ch == '\uFFFE' || ch == '\uFFFF' -> {
+                    // Strip invalid XML 1.0 control/non-character code points.
+                }
+                Character.isHighSurrogate(ch) -> {
+                    if (i + 1 < raw.length && Character.isLowSurrogate(raw[i + 1])) {
+                        sb.append(ch)
+                        sb.append(raw[i + 1])
+                        i++
+                    }
+                }
+                Character.isLowSurrogate(ch) -> {
+                    // Strip lone low surrogate.
+                }
+                else -> sb.append(ch)
+            }
+            i++
+        }
+        return sb.toString()
+    }
+
+    /** Appends a single self-closing `<node .../>` matching `uiautomator dump` XML schema. */
+    fun appendNodeXml(
+        out: StringBuilder,
+        packageName: String,
+        className: String,
+        text: String,
+        contentDesc: String,
+        resourceId: String,
+        left: Int,
+        top: Int,
+        right: Int,
+        bottom: Int,
+        clickable: Boolean,
+        scrollable: Boolean,
+        focused: Boolean,
+        checkable: Boolean,
+        editable: Boolean,
+        password: Boolean,
+    ) {
+        out.append("<node package=\"").append(escapeXmlAttr(packageName))
+            .append("\" class=\"").append(escapeXmlAttr(className))
+            .append("\" text=\"").append(escapeXmlAttr(text))
+            .append("\" content-desc=\"").append(escapeXmlAttr(contentDesc))
+            .append("\" resource-id=\"").append(escapeXmlAttr(resourceId))
+            .append("\" clickable=\"").append(clickable)
+            .append("\" scrollable=\"").append(scrollable)
+            .append("\" focused=\"").append(focused)
+            .append("\" checkable=\"").append(checkable)
+            .append("\" editable=\"").append(editable)
+            .append("\" password=\"").append(password)
+            .append("\" bounds=\"[").append(left).append(',').append(top)
+            .append("][").append(right).append(',').append(bottom)
+            .append("]\"/>\n")
+    }
 }
+

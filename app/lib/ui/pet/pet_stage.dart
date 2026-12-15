@@ -7,6 +7,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../../state/pet_state.dart';
+import '../../state/settings_state.dart';
 import '../theme/theme.dart';
 import 'pet_perch.dart';
 import 'starling_pet.dart';
@@ -782,7 +783,10 @@ class PetPerchLayerState extends ConsumerState<PetPerchLayer>
   @override
   Widget build(BuildContext context) {
     final settings = ref.watch(petSettingsProvider);
-    if (!settings.showInApp) {
+    final slimShowPet = ref.watch(
+      settingsProvider.select((s) => s.slimMode.showPet),
+    );
+    if (!settings.showInApp || !slimShowPet) {
       _physicsTicker?.stop();
       if (widget.registry.leading.value) {
         WidgetsBinding.instance.addPostFrameCallback((_) {

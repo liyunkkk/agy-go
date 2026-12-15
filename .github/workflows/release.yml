@@ -4,7 +4,7 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: "Release tag (e.g. v1.0.0)"
+        description: "Release tag (e.g. v2.0.0)"
         required: true
         type: string
       title:
@@ -17,13 +17,45 @@ on:
         required: false
         default: ""
         type: string
+      notes_file:
+        description: "Optional repository path to custom release notes markdown body"
+        required: false
+        default: ""
+        type: string
 
 permissions:
   contents: write
   actions: read
 
 jobs:
+  appine-runner:
+    if: ${{ inputs.ci_run_id == '' }}
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: true
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-linux-android
+      - name: Verify Appine kernel patch, Host-FUSE/SAF-FUSE bridge, and E2E AArch64 ELF test
+        run: bash runtime/build-appine.sh --host-test
+      - name: Cross-compile libappine_run.so for Android arm64-v8a (API 30)
+        run: |
+          set -euo pipefail
+          bash runtime/build-appine.sh
+          file runtime/out/arm64-v8a/jniLibs/arm64-v8a/libappine_run.so
+          ls -lh runtime/out/arm64-v8a/jniLibs/arm64-v8a/libappine_run.so
+      - name: Upload libappine_run.so build artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-appine-run-arm64
+          path: runtime/out/arm64-v8a/jniLibs/arm64-v8a/libappine_run.so
+          retention-days: 1
+          if-no-files-found: error
+
   build-standard:
+    needs: [appine-runner]
     if: ${{ inputs.ci_run_id == '' }}
     runs-on: ubuntu-latest
     steps:
@@ -33,6 +65,47 @@ jobs:
           distribution: temurin
           java-version: "17"
       - uses: gradle/actions/setup-gradle@v4
+      - name: Configure Google Maven Central mirror for Gradle (avoid HTTP 429)
+        run: |
+          mkdir -p "$HOME/.gradle/init.d"
+          cat <<'EOF' > "$HOME/.gradle/init.d/maven-mirror.gradle"
+          def mirrorUrl = "https://maven-central.storage-download.googleapis.com/maven2/"
+          settingsEvaluated { settings ->
+              def pRepos = settings.pluginManagement.repositories
+              if (pRepos.isEmpty()) {
+                  pRepos.gradlePluginPortal()
+              }
+              if (pRepos.findByName("GoogleMavenCentralMirror") == null) {
+                  pRepos.maven {
+                      name = "GoogleMavenCentralMirror"
+                      url = uri(mirrorUrl)
+                  }
+              }
+              def pMirror = pRepos.findByName("GoogleMavenCentralMirror")
+              if (pMirror != null) {
+                  pRepos.remove(pMirror)
+                  pRepos.addFirst(pMirror)
+              }
+          }
+          allprojects {
+              buildscript {
+                  if (repositories.findByName("GoogleMavenCentralMirror") == null) {
+                      repositories {
+                          maven {
+                              name = "GoogleMavenCentralMirror"
+                              url = uri(mirrorUrl)
+                          }
+                      }
+                  }
+                  def bRepos = repositories
+                  def bMirror = bRepos.findByName("GoogleMavenCentralMirror")
+                  if (bMirror != null) {
+                      bRepos.remove(bMirror)
+                      bRepos.addFirst(bMirror)
+                  }
+              }
+          }
+          EOF
       - uses: subosito/flutter-action@v2
         with:
           channel: stable
@@ -43,6 +116,13 @@ jobs:
           flutter pub get
           flutter analyze
           flutter test
+      - name: Stage prebuilt Appine arm64 runner (libappine_run.so)
+        uses: actions/download-artifact@v4
+        with:
+          name: release-appine-run-arm64
+          path: runtime/out/arm64-v8a/jniLibs/arm64-v8a
+      - name: Ensure libappine_run.so executable bit
+        run: chmod +x runtime/out/arm64-v8a/jniLibs/arm64-v8a/libappine_run.so
       - name: Build Android arm64 standard release APK
         env:
           AGY_KEYSTORE_BASE64: ${{ secrets.AGY_KEYSTORE_BASE64 }}
@@ -55,7 +135,15 @@ jobs:
             export AGY_KEYSTORE_PATH="$RUNNER_TEMP/agy-signing.jks"
             printf '%s' "$AGY_KEYSTORE_BASE64" | base64 -d > "$AGY_KEYSTORE_PATH"
           fi
-          bash tooling/build-apk.sh --release --abi arm64
+          for attempt in 1 2 3; do
+            if bash tooling/build-apk.sh --release --abi arm64; then
+              break
+            fi
+            if [ "$attempt" -eq 3 ]; then
+              exit 1
+            fi
+            sleep $((attempt * 20))
+          done
           cp app/build/app/outputs/flutter-apk/app-release.apk agy-go-arm64.apk
       - name: Upload standard release APK artifact
         uses: actions/upload-artifact@v4
@@ -66,6 +154,7 @@ jobs:
           if-no-files-found: error
 
   build-proot:
+    needs: [appine-runner]
     if: ${{ inputs.ci_run_id == '' }}
     runs-on: ubuntu-latest
     steps:
@@ -75,12 +164,60 @@ jobs:
           distribution: temurin
           java-version: "17"
       - uses: gradle/actions/setup-gradle@v4
+      - name: Configure Google Maven Central mirror for Gradle (avoid HTTP 429)
+        run: |
+          mkdir -p "$HOME/.gradle/init.d"
+          cat <<'EOF' > "$HOME/.gradle/init.d/maven-mirror.gradle"
+          def mirrorUrl = "https://maven-central.storage-download.googleapis.com/maven2/"
+          settingsEvaluated { settings ->
+              def pRepos = settings.pluginManagement.repositories
+              if (pRepos.isEmpty()) {
+                  pRepos.gradlePluginPortal()
+              }
+              if (pRepos.findByName("GoogleMavenCentralMirror") == null) {
+                  pRepos.maven {
+                      name = "GoogleMavenCentralMirror"
+                      url = uri(mirrorUrl)
+                  }
+              }
+              def pMirror = pRepos.findByName("GoogleMavenCentralMirror")
+              if (pMirror != null) {
+                  pRepos.remove(pMirror)
+                  pRepos.addFirst(pMirror)
+              }
+          }
+          allprojects {
+              buildscript {
+                  if (repositories.findByName("GoogleMavenCentralMirror") == null) {
+                      repositories {
+                          maven {
+                              name = "GoogleMavenCentralMirror"
+                              url = uri(mirrorUrl)
+                          }
+                      }
+                  }
+                  def bRepos = repositories
+                  def bMirror = bRepos.findByName("GoogleMavenCentralMirror")
+                  if (bMirror != null) {
+                      bRepos.remove(bMirror)
+                      bRepos.addFirst(bMirror)
+                  }
+              }
+          }
+          EOF
       - uses: subosito/flutter-action@v2
         with:
           channel: stable
           cache: true
       - name: Build bundled PRoot Ubuntu 24.04 arm64 rootfs
         run: bash runtime/build-rootfs.sh arm64-v8a
+      - name: Stage prebuilt Appine arm64 runner (libappine_run.so)
+        uses: actions/download-artifact@v4
+        with:
+          name: release-appine-run-arm64
+          path: runtime/out/arm64-v8a/jniLibs/arm64-v8a
+      - name: Ensure libappine_run.so executable bit
+        run: chmod +x runtime/out/arm64-v8a/jniLibs/arm64-v8a/libappine_run.so
       - name: Build Android arm64 PRoot release APK
         env:
           AGY_KEYSTORE_BASE64: ${{ secrets.AGY_KEYSTORE_BASE64 }}
@@ -93,7 +230,15 @@ jobs:
             export AGY_KEYSTORE_PATH="$RUNNER_TEMP/agy-signing.jks"
             printf '%s' "$AGY_KEYSTORE_BASE64" | base64 -d > "$AGY_KEYSTORE_PATH"
           fi
-          bash tooling/build-apk.sh --release --abi arm64
+          for attempt in 1 2 3; do
+            if bash tooling/build-apk.sh --release --abi arm64; then
+              break
+            fi
+            if [ "$attempt" -eq 3 ]; then
+              exit 1
+            fi
+            sleep $((attempt * 20))
+          done
           cp app/build/app/outputs/flutter-apk/app-release.apk agy-go-arm64-proot.apk
       - name: Upload PRoot release APK artifact
         uses: actions/upload-artifact@v4
@@ -108,6 +253,8 @@ jobs:
     if: ${{ always() && !contains(needs.*.result, 'failure') && !contains(needs.*.result, 'cancelled') }}
     runs-on: ubuntu-latest
     steps:
+      - uses: actions/checkout@v4
+
       - name: Download newly built standard APK
         if: ${{ inputs.ci_run_id == '' }}
         uses: actions/download-artifact@v4
@@ -144,6 +291,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           REL_TAG: ${{ inputs.tag }}
           REL_TITLE: ${{ inputs.title }}
+          NOTES_FILE: ${{ inputs.notes_file }}
           TARGET_REF: ${{ github.sha }}
         run: |
           set -euo pipefail
@@ -166,27 +314,52 @@ jobs:
 
           Google Antigravity CLI (\`agy\`) Android 手机客户端、本机运行环境与全功能助手。
 
-          ### 安装包选择（Android 8+ / \`arm64-v8a\`）
+          ### 📦 安装包选择（Android 8+ / \`arm64-v8a\`）
 
-          两个安装包使用相同包名（\`io.github.kailian5922.agy_go\`）与固定发布签名，可从旧测试包直接覆盖升级，并支持应用内「设置 › 检查应用更新」一键校验更新：
+          两个安装包使用相同包名（\`io.github.kailian5922.agy_go\`）与固定发布签名，可从 \`v1.0.0\` 及旧测试包直接覆盖升级，并支持应用内「设置 › 检查应用更新」一键校验更新：
 
           1. **标准版（推荐）— \`agy-go-arm64.apk\`（$STD_SIZE）**
-             - 默认原生运行 Android Bionic \`agy\`，同时支持应用内按需下载 PRoot Ubuntu 24.04 环境。
+             - 内置 **Appine Linux 无头引擎（\`libappine_run.so\`）** 与 136 套官方插件图标，Android 11+ 默认使用 **Appine Debian 13**（应用内按需拉取校验镜像），同时支持一键切换 **原生 Android Bionic** 及按需下载 **PRoot Ubuntu 24.04**。
              - SHA-256: \`$STD_SHA\`
           2. **PRoot 离线版 — \`agy-go-arm64-proot.apk\`（$PROOT_SIZE）**
-             - 内置完整 PRoot + Ubuntu 24.04 arm64 rootfs，开箱即可使用 \`bash\` / \`apt\` / \`git\` / \`python3\` / \`node\` 容器环境。
+             - 除内置 Appine 引擎外，额外离线打包 PRoot 与完整 **Ubuntu 24.04 arm64 rootfs**，开箱即可使用完整 Linux 工具链。
              - SHA-256: \`$PROOT_SHA\`
 
-          ### 核心特性
-
-          - **手机本机双模式运行（免 Root、免 Termux）**：原生 Android Bionic 与 PRoot Ubuntu 24.04 双模式自由切换，共享登录态与工作区；支持 Google OAuth 登录与 \`GEMINI_API_KEY\`；前台服务 + 回合级 WakeLock/WifiLock 后台不断流。
-          - **SSH 远程遥控与官方网页版**：\`dartssh2\` 直连远端 \`agy acp\`（指纹钉死），内置 \`agy remote-control\` 监督器与 Chrome Custom Tabs 跳转、工作区 SFTP 文件管理、虚拟化大文件/Diff 阅读器与 \`xterm\` 终端。
-          - **Antigravity 原生扩展全套管理**：支持 MCP 服务、Skills（\`SKILL.md\`）、\`GEMINI.md\` 规则、Custom Agents、Lifecycle Hooks 与 Plugins 插件可视化管理。
-          - **MCP 手机操控（Shizuku 虚拟屏 + 原生无障碍）**：内置 Bearer 鉴权 MCP 服务，支持 Shizuku \`VirtualDisplay\` 后台虚拟屏并发运行、独立隔离输入法、GPU 实时预览与一键接管，配备 \`SafetyGate\` 三档安全确认与紧急停止。
-          - **双形态像素桌宠「极其喵」与桌面悬浮输入**：12 种动作实时状态联动、App 内底部胶囊吸附（Perch）与边缘自动转向/防遮挡/拖拽优先，以及应用外桌面悬浮窗与「问一句」悬浮输入。
-          - **Liquid Glass 液态玻璃与 Prism Aurora 极光背景**：6 套 OKLCH 配色、Impeller GLSL 折射滤镜、60–120fps 水滴放大镜控件，默认开启液态玻璃（透明度 100%、关闭色散、折射强度 70%）、隐藏状态栏与流畅动效。
-          - **语音、分享回放、后台保活与自更新**：原生语音输入/朗读、自动脱敏分享卡与回放器、Shizuku 深度保活与国产 ROM 自启动引导，以及 GitHub Releases APK 应用内校验与自更新。
           EOF
+
+          if [ -n "${NOTES_FILE:-}" ] && [ -f "$NOTES_FILE" ]; then
+            cat "$NOTES_FILE" >> release-notes.md
+          else
+            cat <<'EOF' >> release-notes.md
+          ### 🚀 主要更新（自 v1.0.0 以来 · 25 次提交）
+
+          #### 1. 全新默认本机引擎：Appine Linux（Debian 13）+ 三态引擎切换
+          - 内置无头用户态 Linux 内核引擎 `libappine_run.so`（免 Root、零 `ptrace` 开销、真 PTY 交互与隔离 `TMPDIR`），默认使用 **Appine Debian 13 (`trixie`)**，支持在 **Appine Debian 13 / 原生 Android Bionic / PRoot Ubuntu 24.04** 三态间一键切换，共享宿主机 `$HOME` 与登录态。
+          - 切换运行引擎时自动同步全局 `GEMINI.md` 环境上下文，避免模型误判当前系统环境。
+
+          #### 2. 官方 Antigravity 插件商店（136 款插件）与完整认证闭环
+          - 接入官方 Google Antigravity 插件商店（实时同步 + 离线全量 136 款 Google & Partner 插件 + 136 套 96×96 官方品牌 WebP 图标），新增桌面端同款详情页（截图画廊、完整 README、`Shields.io` 原生徽章、示例提示词一键填槽与多标签组件面板）及「更多插件」入口。
+          - **原生 MCP OAuth 2.1**：支持自动发现、PKCE、DCR、回环回调与手动粘贴回退，一键完成 Cloudflare、Linear、Figma、Notion 等远程 MCP 授权。
+          - **原生 Google Workspace CLI OAuth 2.0**：支持 `gdrive` / `gmail` / `gdocs` / `gsheets` / `gslides` / `gcalendar`，纯 Dart 预下载二进制（零 `curl` 依赖）、统一 `.gemini/antigravity-cli` 数据目录、安全透传 `--client-id` / `--scopes`，并提供 `agy /plugin` 托管授权管理入口。
+          - **内置官方兼容 GitHub 插件**：当 `agy` CLI 公共源缺少 `github` 时自动部署内置兼容版（直连 GitHub 官方远程 MCP `https://api.githubcopilot.com/mcp/` + `gh` CLI 启动器），保存 PAT 后同时激活远程 MCP 与本地 `gh` / `git` 认证。
+          - **系统级 MCP 自动桥接 + 插件运行库 + 实时预检 + 聊天内 `<plugin-card>` 卡片**：自动桥接就绪的插件 MCP 服务；支持 Appine / PRoot 一键安装插件运行库（`curl` / `git` / `jq` / `python3` / `node` / `gh`）；详情页提供实时预检体检卡；聊天流原生渲染 `<plugin-card>` 毛玻璃授权卡片。
+
+          #### 3. SAF Host-FUSE 直挂与系统文件选择器（DocumentsProvider）
+          - 无需全盘存储权限，通过 Android SAF 授权外部文件夹后以 Host-FUSE 直接挂载至 Appine 容器 `/mnt/saf/...`。
+          - 新增 `AgyDocumentsProvider`，在系统「文件」App 及第三方编辑器中可直接浏览和编辑 AGY Go 工作区与容器文件。
+
+          #### 4. 全套生产力升级、多标签终端与视觉打磨
+          - 新增一键文件交付卡片（`phone_deliver_file`）、纯 Dart CSV/ZIP 富预览、7 种 `CustomPainter` 交互式可视化卡片（`agy-card`，支持 3x PNG 导出）、本地定时任务（`AlarmManager` + `agy -p`）、52 周「来过的日子」活跃热力图、子代理血缘并发面板与轨迹直达。
+          - 多标签 `xterm` 终端（最多 8 标签并发、粘性 `Ctrl`/`Alt`），修复 Android 软键盘回车/退格失效与二次点击无法唤起输入法的问题。
+          - 支持中英双语切换、平板横屏可折叠分屏（`>= 840dp`）、壁纸动态取色、精简模式，升级为 **6 套 Metrolist 风格高对比前背景配对自适应桌面图标**，并统一 32dp 对话内联状态胶囊。
+
+          #### 5. Android 12–16 防冻结保活 v2 & 纯 Shizuku 虚拟屏修复
+          - `AgyService` 新增三级前台服务回退、原生 ACP 流量滚动 WakeLock 心跳、可选常驻 WakeLock 与无焦点静音防冻结锚点、实时 FGS/WakeLock 遥测以及免 Root `/proc` 进程树回收器 `ProcessReaper`。
+          - Shizuku 保活 v2 完整覆盖待机/休眠/幽灵进程豁免并在断线重连后自动续期；纯 Shizuku 虚拟屏改用进程内 `UiAutomation.getWindowsOnAllDisplays()` + WebView 懒加载唤醒重试，并新增分应用 `SafetyGate` 规则与脚本录制回放。
+
+          完整更新日志请查看 [CHANGELOG.md](https://github.com/Kailian5922/agy-go/blob/main/CHANGELOG.md)。
+          EOF
+          fi
 
           # Upload PRoot APK first and standard APK second so both legacy 0.2.0
           # and 1.0.0+ in-app updaters select the standard arm64 APK.

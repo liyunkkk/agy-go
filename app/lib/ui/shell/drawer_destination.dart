@@ -1,5 +1,6 @@
 import 'package:material_ui/material_ui.dart';
 
+import '../../l10n/app_strings.dart';
 import '../theme/app_icons.dart';
 
 /// Top-level pages reachable from SessionsDrawer, QuickPanel, and AllFeaturesPage.
@@ -9,6 +10,8 @@ enum DrawerDestination {
   files,
   remote,
   terminal,
+  schedules,
+  heatmap,
   phone,
   pet,
   share,
@@ -23,6 +26,8 @@ enum DrawerDestination {
     DrawerDestination.files => AppIcons.files,
     DrawerDestination.remote => AppIcons.remoteHosts,
     DrawerDestination.terminal => AppIcons.terminal,
+    DrawerDestination.schedules => AppIcons.scheduled,
+    DrawerDestination.heatmap => AppIcons.calendar,
     DrawerDestination.phone => AppIcons.phoneControl,
     DrawerDestination.pet => AppIcons.pet,
     DrawerDestination.share => AppIcons.share,
@@ -32,18 +37,22 @@ enum DrawerDestination {
     DrawerDestination.settingsSearch => AppIcons.search,
   };
 
-  String get label => switch (this) {
-    DrawerDestination.engine => '本机引擎',
-    DrawerDestination.workspaces => '工作区',
-    DrawerDestination.files => '文件浏览',
-    DrawerDestination.remote => 'SSH 远程主机',
-    DrawerDestination.terminal => '远程终端',
-    DrawerDestination.phone => '手机操控',
-    DrawerDestination.pet => '极其喵',
-    DrawerDestination.share => '分享与回放',
-    DrawerDestination.keepAlive => '保活与更新',
-    DrawerDestination.features => '全部功能',
-    DrawerDestination.settings => '设置',
-    DrawerDestination.settingsSearch => '搜索设置',
+  String get label => localizedLabel(const AppStrings(isEn: false));
+
+  String localizedLabel(AppStrings s) => switch (this) {
+    DrawerDestination.engine => s.localEngine,
+    DrawerDestination.workspaces => s.workspaces,
+    DrawerDestination.files => s.files,
+    DrawerDestination.remote => s.sshHosts,
+    DrawerDestination.terminal => s.terminal,
+    DrawerDestination.schedules => s.schedules,
+    DrawerDestination.heatmap => s.activityHeatmap,
+    DrawerDestination.phone => s.phoneControl,
+    DrawerDestination.pet => s.pet,
+    DrawerDestination.share => s.shareReplay,
+    DrawerDestination.keepAlive => s.keepAlive,
+    DrawerDestination.features => s.allFeatures,
+    DrawerDestination.settings => s.settings,
+    DrawerDestination.settingsSearch => s.searchSettings,
   };
 }

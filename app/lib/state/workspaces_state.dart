@@ -412,7 +412,11 @@ class WorkspacesController extends Notifier<WorkspacesState> {
   Future<void> _syncLocalBinds(List<WorkspaceItem> workspaces) async {
     final paths = [
       for (final w in workspaces)
-        if (!w.isDefault && w.path.startsWith('/')) w.path,
+        if (!w.isDefault &&
+            w.path.startsWith('/') &&
+            w.path != '/mnt/saf' &&
+            !w.path.startsWith('/mnt/saf/'))
+          w.path,
     ];
     await ref.read(runtimeChannelProvider).setWorkspaceBinds(paths);
   }
@@ -421,13 +425,22 @@ class WorkspacesController extends Notifier<WorkspacesState> {
     final key = _storageKey;
     await _loadFuture;
     final clean = normalizeWorkspacePath(rawPath);
+    String? safDefaultTitle;
+    if (title == null || title.trim().isEmpty) {
+      for (final m in ref.read(localRuntimeProvider).status.safMounts) {
+        if (m.guestPath == clean) {
+          safDefaultTitle = m.displayName;
+          break;
+        }
+      }
+    }
     if (!ref.mounted || _storageKey != key) {
       return WorkspaceItem(
         id: 'ws_${DateTime.now().microsecondsSinceEpoch}_${++_idSeq}',
         path: clean,
         title: (title?.trim().isNotEmpty ?? false)
             ? title!.trim()
-            : _folderName(clean),
+            : (safDefaultTitle ?? _folderName(clean)),
         createdAt: DateTime.now(),
       );
     }
@@ -446,7 +459,7 @@ class WorkspacesController extends Notifier<WorkspacesState> {
     }
     final name = (title?.trim().isNotEmpty ?? false)
         ? title!.trim()
-        : _folderName(clean);
+        : (safDefaultTitle ?? _folderName(clean));
     final item = WorkspaceItem(
       id: 'ws_${DateTime.now().microsecondsSinceEpoch}_${++_idSeq}',
       path: clean,
@@ -688,6 +701,10 @@ String displayWorkspacePath(
 }) {
   final path = decodeWorkspacePath(rawPath);
   if (local) {
+    if (path == '/mnt/saf') return 'SAF 外部目录';
+    if (path.startsWith('/mnt/saf/')) {
+      return 'SAF/${path.substring('/mnt/saf/'.length)}';
+    }
     if (path == storageRoot || path == '/sdcard') return '手机存储';
     if (path.startsWith('$storageRoot/')) {
       return '手机存储/${path.substring(storageRoot.length + 1)}';

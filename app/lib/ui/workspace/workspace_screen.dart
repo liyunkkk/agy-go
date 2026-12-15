@@ -55,6 +55,14 @@ class _WorkspaceScreenState extends ConsumerState<WorkspaceScreen> {
       raw.add((label: p, path: acc));
     }
     if (local) {
+      final safIdx = raw.indexWhere((c) => c.path == '/mnt/saf');
+      if (safIdx >= 0) {
+        final rIdx = raw.indexWhere((c) => c.path == ws.rootPath);
+        if (rIdx > safIdx) {
+          return [(label: '工作区', path: ws.rootPath), ...raw.sublist(rIdx + 1)];
+        }
+        return [(label: 'SAF', path: '/mnt/saf'), ...raw.sublist(safIdx + 1)];
+      }
       final sIdx = raw.indexWhere((c) => c.path == storageRoot);
       if (sIdx >= 0) {
         return [(label: '手机存储', path: storageRoot), ...raw.sublist(sIdx + 1)];

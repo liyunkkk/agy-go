@@ -33,6 +33,22 @@ class SafetyGate(
         }
     }
 
+    /**
+     * Per-package override rules. Protected financial/security packages and sensitive
+     * keywords can NEVER be downgraded to auto-allow even if set to [ALLOW_NON_SENSITIVE].
+     */
+    enum class AppRule(val wire: String) {
+        DEFAULT("default"),
+        ALWAYS_ASK("always_ask"),
+        ALWAYS_DENY("always_deny"),
+        ALLOW_NON_SENSITIVE("allow_non_sensitive");
+
+        companion object {
+            fun parse(raw: String?): AppRule =
+                entries.firstOrNull { it.wire == raw?.trim()?.lowercase(Locale.ROOT) } ?: DEFAULT
+        }
+    }
+
     data class ApprovalPrompt(
         val id: String,
         val tool: String,
@@ -76,8 +92,34 @@ class SafetyGate(
     }
 
     @Volatile var mode: Mode = Mode.CONFIRM_ALL
+    private val appRules = ConcurrentHashMap<String, AppRule>()
     private val pending = ConcurrentHashMap<String, PendingApproval>()
     private val stopEpoch = AtomicLong(0L)
+
+    fun setAppRule(packageName: String, rule: AppRule) {
+        val norm = packageName.trim().lowercase(Locale.ROOT)
+        if (norm.isEmpty()) return
+        if (rule == AppRule.DEFAULT) {
+            appRules.remove(norm)
+        } else {
+            appRules[norm] = rule
+        }
+    }
+
+    fun setAppRules(rules: Map<String, AppRule>) {
+        appRules.clear()
+        for ((pkg, rule) in rules) {
+            setAppRule(pkg, rule)
+        }
+    }
+
+    fun getAppRules(): Map<String, String> =
+        appRules.entries.associate { (k, v) -> k to v.wire }
+
+    private fun resolveAppRule(pkg: String?): AppRule {
+        val norm = pkg?.trim()?.lowercase(Locale.ROOT) ?: return AppRule.DEFAULT
+        return appRules[norm] ?: AppRule.DEFAULT
+    }
 
     fun evaluateAndAwait(
         tool: String,
@@ -89,6 +131,13 @@ class SafetyGate(
         targetPackage: String? = null,
         targetSnippet: String = "",
     ): Decision {
+        val fgRule = resolveAppRule(foregroundPackage)
+        val targetRule = resolveAppRule(targetPackage)
+        if (fgRule == AppRule.ALWAYS_DENY || targetRule == AppRule.ALWAYS_DENY) {
+            val deniedPkg = if (targetRule == AppRule.ALWAYS_DENY) targetPackage else foregroundPackage
+            return Decision(false, "已按分应用规则禁止操控 ($deniedPkg)")
+        }
+
         val protectedFg = isProtectedPackage(foregroundPackage)
         val protectedTarget = isProtectedPackage(targetPackage)
         val protectedPkg = protectedFg || protectedTarget
@@ -101,11 +150,19 @@ class SafetyGate(
             else -> "normal"
         }
 
+        val effectiveAppRule = when {
+            fgRule == AppRule.ALWAYS_ASK || targetRule == AppRule.ALWAYS_ASK -> AppRule.ALWAYS_ASK
+            targetRule != AppRule.DEFAULT -> targetRule
+            else -> fgRule
+        }
+
         val needsPrompt = when {
             // Protected apps and sensitive screens/keywords ALWAYS require explicit confirmation
-            // across all safety modes (including read-only screenshots/screen dumps).
+            // across all safety modes and per-app rules (unbypassable bottom line).
             protectedPkg -> true
             sensitiveHit != null -> true
+            effectiveAppRule == AppRule.ALWAYS_ASK -> true
+            effectiveAppRule == AppRule.ALLOW_NON_SENSITIVE -> false
             mode == Mode.CONFIRM_ALL -> isMutating || tool == "phone_screenshot" || tool == "phone_get_screen"
             mode == Mode.CONFIRM_SENSITIVE -> isMutating
             mode == Mode.AUTO_NON_FINANCIAL -> false
@@ -113,13 +170,15 @@ class SafetyGate(
         }
 
         if (!needsPrompt) {
-            return Decision(true, "Auto-allowed by safety mode (${mode.wire})")
+            val viaRule = if (effectiveAppRule == AppRule.ALLOW_NON_SENSITIVE) "app rule" else mode.wire
+            return Decision(true, "Auto-allowed by safety policy ($viaRule)")
         }
 
         val effectivePkg = if (protectedTarget && !protectedFg) targetPackage else foregroundPackage
         val promptReason = when {
             protectedPkg -> "当前涉及受保护的金融/安全应用 ($effectivePkg)"
             sensitiveHit != null -> "检测到敏感操作关键词「$sensitiveHit」"
+            effectiveAppRule == AppRule.ALWAYS_ASK -> "该应用已设为「始终人工确认」($effectivePkg)"
             else -> "安全模式要求人工确认"
         }
 

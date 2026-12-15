@@ -10,6 +10,7 @@ build/
 **/build/
 **/.dart_tool/
 app/android/.gradle/
+app/android/.kotlin/
 app/android/local.properties
 app/android/key.properties
 *.jks
@@ -19,6 +20,8 @@ app/android/key.properties
 runtime/.cache/
 runtime/.work/
 runtime/out/
+runtime/appine/runner/target/
+runtime/appine/.upstream/
 
 # IDE / OS
 .idea/

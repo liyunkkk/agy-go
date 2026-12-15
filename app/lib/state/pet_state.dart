@@ -451,6 +451,12 @@ class PetController extends Notifier<PetSettingsState> {
     }
   }
 
+  void setPendingPrefill(String text) {
+    final trimmed = text.trim();
+    if (trimmed.isEmpty) return;
+    state = state.copyWith(pendingPrefillText: () => trimmed);
+  }
+
   void clearPendingPrefill() {
     if (state.pendingPrefillText != null) {
       state = state.copyWith(pendingPrefillText: () => null);

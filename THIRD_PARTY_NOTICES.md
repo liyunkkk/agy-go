@@ -52,3 +52,19 @@ This file lists third-party source code, fonts, and icons adapted or bundled in 
   - Obsidian Prism — https://github.com/RMvdesi/obsidian-prism (GNU General Public License v3.0)
   - agy-claude-style — https://github.com/0DNANCY/agy-claude-style (MIT License)
 - **Usage**: Bottom-anchored volumetric fBm horizon aurora, curved perspective halftone dot-matrix wave, color loops, and IGN anti-banding dithering shader ported to Flutter Impeller GLSL (`app/shaders/prism_aurora.frag`, `app/lib/ui/theme/prism_aurora.dart`) for AGY Go's no-wallpaper homepage backdrop.
+
+## 8. Appine (AGPL-3.0-or-later) & Debian 13 (`trixie`)
+
+- **Project**: Appine — https://github.com/mthli/appine
+- **Copyright**: Copyright (C) 2026 Matthew Lee
+- **License**: GNU Affero General Public License v3.0 or later (`AGPL-3.0-or-later`)
+- **Pinned Revision**: Git submodule `third_party/appine` pinned at `ad9590ed437327bf082b6b485eaff6f1478a40b3` (`v1.4.0`, tracked in `runtime/appine/UPSTREAM_PIN`).
+- **Usage**: Headless user-space ARM64 Linux kernel and dynamic binary translation engine (`appine-kernel`, `appine-hal`, `appine-engine`) embedded as standalone executable `libappine_run.so` (built from `runtime/appine/runner/`), providing AGY Go's default Debian 13 (`trixie`) Linux runtime backend on Android `arm64-v8a` (API 30+).
+- **Modifications (2026-12-12)**:
+  - Minimal additive kernel bridge patch `runtime/appine/patches/0001-host-fuse-and-import-file.patch` adding `core/kernel/src/host_bridge.rs` (host-side Linux FUSE 7.x passthrough mount attachment, single-file store import `import_host_file`, `ensure_store_dir`, and `init_user_ns` FUSE permission handling).
+  - Standalone headless runner crate `runtime/appine/runner/` (`agy-appine-runner`) implementing Linux FUSE 7.x passthrough bind mounts and CLI orchestration.
+- **Additional Upstream Notices**:
+  - `third_party/appine/core/kernel/src/tty.rs` incorporates line-discipline code derived from Fuchsia Starnix (`BSD-3-Clause`).
+  - Guest Linux userland uses the official Debian 13 (`trixie`) arm64 minimal rootfs from `debuerreotype/docker-debian-artifacts` (pinned commit `e36653f9967231373aeba7cff2102fd004ac4f4a`, SHA-256 `dfb68c024d5cdf4872bb7f0be8d63874aa6d0b7a0050f1b06169573e34ea543a`), distributed under the respective free software licenses of its constituent Debian packages.
+- **Corresponding Source**: Full source code for AGY Go, `runtime/appine/runner/`, `runtime/appine/patches/`, and the pinned `third_party/appine` submodule is provided in this repository under GNU AGPL-3.0 (see [LICENSE](LICENSE)).
+

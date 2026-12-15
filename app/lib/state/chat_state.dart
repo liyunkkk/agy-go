@@ -13,6 +13,7 @@ import '../ui/chat/tool_format.dart';
 import 'agy_config_state.dart';
 import 'connection_state.dart';
 import 'drawer_view_state.dart';
+import 'mcp_oauth_client.dart';
 import 'phone_state.dart';
 import 'runtime_state.dart';
 import 'sessions_state.dart';
@@ -678,16 +679,50 @@ class ChatController extends Notifier<ChatState> {
     return servers;
   }
 
+  Future<void> _ensureFreshMcpOAuthTokens(HostConnection conn) async {
+    if (!conn.isLocal) return;
+    final home = ref.read(localRuntimeProvider).status.homePath ?? '';
+    if (home.trim().isEmpty) return;
+    final cfg = ref.read(agyConfigProvider);
+    final mcpPath = cfg.globalConfigJsonPath.isNotEmpty
+        ? cfg.globalConfigJsonPath.replaceFirst(
+            RegExp(r'config\.json$'),
+            'mcp_config.json',
+          )
+        : '${home.trim()}/.gemini/config/mcp_config.json';
+    try {
+      final refreshed = await refreshExpiredMcpOAuthTokens(
+        homePath: home,
+        globalMcpConfigPath: mcpPath,
+      ).timeout(const Duration(seconds: 6), onTimeout: () => 0);
+      if (refreshed > 0 && ref.mounted) {
+        await ref.read(agyConfigProvider.notifier).refresh();
+      }
+    } catch (_) {}
+  }
+
   static String _mcpSignature(List<AcpMcpServerConfig> servers) {
     if (servers.isEmpty) return '';
     return servers
         .map((s) => switch (s) {
-              HttpMcpServerConfig(:final name, :final transportType, :final url) =>
-                '$transportType:$name:$url',
+              HttpMcpServerConfig(
+                :final name,
+                :final transportType,
+                :final url,
+                :final headers,
+              ) =>
+                '$transportType:$name:$url:${_headerFingerprint(headers)}',
               StdioMcpServerConfig(:final name, :final command, :final args) =>
                 'stdio:$name:$command:${args.join(",")}',
             })
         .join('|');
+  }
+
+  static String _headerFingerprint(Map<String, String> headers) {
+    if (headers.isEmpty) return '';
+    final keys = headers.keys.toList()..sort();
+    final canonical = keys.map((k) => '$k=${headers[k] ?? ''}').join('&');
+    return base64UrlNoPad(sha256Bytes(utf8.encode(canonical))).substring(0, 12);
   }
 
   static bool _sameStringList(List<String> a, List<String> b) {
@@ -1914,6 +1949,14 @@ class ChatController extends Notifier<ChatState> {
           }
         }
 
+        await _ensureFreshMcpOAuthTokens(conn);
+        final refreshPendingKey = pendingKey;
+        if (!ref.mounted ||
+            _activeConn != conn ||
+            (refreshPendingKey != null &&
+                _turnGenOf(refreshPendingKey) != pendingGen)) {
+          return;
+        }
         final currentMcpServers = _sessionMcpServers(conn);
         final currentMcpSig = _mcpSignature(currentMcpServers);
         final stillOwningForegroundBeforeCreate =
@@ -2016,12 +2059,15 @@ class ChatController extends Notifier<ChatState> {
         final titleSeed = cleanBody.isNotEmpty
             ? cleanBody
             : stagedAttachments.map((a) => a.name).join(', ');
+        final autoTitle = deriveAutoSessionTitle(titleSeed);
         final createdInfo = AcpSessionInfo(
           sessionId: sid,
           cwd: cwd,
-          title: titleSeed.length > 36
-              ? '${titleSeed.substring(0, 36)}…'
-              : titleSeed,
+          title: autoTitle.isNotEmpty
+              ? autoTitle
+              : (titleSeed.length > 36
+                    ? '${titleSeed.substring(0, 36)}…'
+                    : titleSeed),
           updatedAt: DateTime.now(),
         );
 
@@ -2048,6 +2094,11 @@ class ChatController extends Notifier<ChatState> {
           ref
               .read(sessionsProvider.notifier)
               .registerCreatedSession(createdInfo, select: true);
+          unawaited(
+            ref
+                .read(sessionsProvider.notifier)
+                .applyAutoTitleIfNeeded(sid, titleSeed),
+          );
         } else {
           // User switched conversations or workspaces while `session/new` was
           // awaiting — park this new session and continue executing in background.
@@ -2077,6 +2128,11 @@ class ChatController extends Notifier<ChatState> {
           ref
               .read(sessionsProvider.notifier)
               .registerCreatedSession(createdInfo, select: false);
+          unawaited(
+            ref
+                .read(sessionsProvider.notifier)
+                .applyAutoTitleIfNeeded(sid, titleSeed),
+          );
         }
 
         if (text.isNotEmpty) {
@@ -3374,3 +3430,24 @@ final runningSessionIdsProvider = Provider<Set<String>>((ref) {
     ...bgIds,
   };
 });
+
+/// One-shot scroll target request so Trajectory / SessionDetail pages can jump
+/// [ChatScreen] directly to a specific transcript item ID.
+class ChatScrollTargetController extends Notifier<String?> {
+  @override
+  String? build() => null;
+
+  void jumpTo(String itemId) {
+    if (itemId.isEmpty) return;
+    state = itemId;
+  }
+
+  void clear() {
+    state = null;
+  }
+}
+
+final chatScrollTargetProvider =
+    NotifierProvider<ChatScrollTargetController, String?>(
+      ChatScrollTargetController.new,
+    );

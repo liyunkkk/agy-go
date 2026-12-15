@@ -67,6 +67,71 @@ class _ChatScreenState extends ConsumerState<ChatScreen> {
   int _programmaticScrollDepth = 0;
   double _lastMaxExtent = 0;
   double? _measuredDockHeight;
+  final Map<String, GlobalKey> _itemKeys = {};
+  String? _highlightedItemId;
+  Timer? _highlightTimer;
+
+  GlobalKey _keyForItem(String itemId) =>
+      _itemKeys.putIfAbsent(itemId, () => GlobalKey(debugLabel: 'turn_$itemId'));
+
+  void _scrollToTranscriptItem(String targetId) {
+    final items = ref.read(chatProvider).transcript.items;
+    final idx = items.indexWhere((e) => e.id == targetId);
+    if (idx < 0) return;
+
+    _pinnedToBottom = false;
+    _highlightTimer?.cancel();
+    setState(() => _highlightedItemId = targetId);
+    _highlightTimer = Timer(const Duration(milliseconds: 1800), () {
+      if (mounted) setState(() => _highlightedItemId = null);
+    });
+
+    void ensureVisibleIfMounted() {
+      final ctx = _itemKeys[targetId]?.currentContext;
+      if (ctx != null && ctx.mounted) {
+        _programmaticScrollDepth++;
+        unawaited(
+          Scrollable.ensureVisible(
+            ctx,
+            alignment: 0.14,
+            duration: AppMotion.of(context, AppMotion.standard),
+            curve: AppMotion.std,
+          ).whenComplete(() {
+            if (_programmaticScrollDepth > 0) _programmaticScrollDepth--;
+          }),
+        );
+        return;
+      }
+      if (!_scrollController.hasClients) return;
+      final maxExt = _scrollController.position.maxScrollExtent;
+      final fraction = items.length <= 1 ? 0.0 : idx / (items.length - 1);
+      final estimate = (maxExt * fraction).clamp(0.0, maxExt);
+      _programmaticScrollDepth++;
+      try {
+        _scrollController.jumpTo(estimate);
+      } finally {
+        if (_programmaticScrollDepth > 0) _programmaticScrollDepth--;
+      }
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (!mounted) return;
+        final builtCtx = _itemKeys[targetId]?.currentContext;
+        if (builtCtx != null && builtCtx.mounted) {
+          unawaited(
+            Scrollable.ensureVisible(
+              builtCtx,
+              alignment: 0.14,
+              duration: AppMotion.of(context, AppMotion.quick),
+              curve: AppMotion.std,
+            ),
+          );
+        }
+      });
+    }
+
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted) ensureVisibleIfMounted();
+    });
+  }
 
   ({bool show, bool unread}) get _currentJumpPill =>
       _pendingJumpPill ?? _jumpPill.value;
@@ -107,6 +172,7 @@ class _ChatScreenState extends ConsumerState<ChatScreen> {
 
   @override
   void dispose() {
+    _highlightTimer?.cancel();
     _scrollController.removeListener(_onScroll);
     _scrollController.dispose();
     _composerController.dispose();
@@ -281,12 +347,18 @@ class _ChatScreenState extends ConsumerState<ChatScreen> {
       chatProvider.select((c) => c.sessionId),
       (prev, next) {
         if (prev == next) return;
+        _itemKeys.clear();
         _pinnedToBottom = true;
         _lastMaxExtent = 0;
         _setJumpPill(show: false, unread: false);
         _scheduleFollowBottom();
       },
     );
+    ref.listen<String?>(chatScrollTargetProvider, (_, targetId) {
+      if (targetId == null || targetId.isEmpty) return;
+      _scrollToTranscriptItem(targetId);
+      ref.read(chatScrollTargetProvider.notifier).clear();
+    });
 
     final connAsync = ref.watch(activeConnectionProvider);
     final selectedWs = ref.watch(selectedWorkspaceProvider);
@@ -344,6 +416,8 @@ class _ChatScreenState extends ConsumerState<ChatScreen> {
                 child: ChatList(
                   scrollController: _scrollController,
                   bottomInset: dockReserve + petHeadroom,
+                  itemKeyFor: _keyForItem,
+                  highlightedItemId: _highlightedItemId,
                   onPickSuggestion: (prompt) =>
                       unawaited(_submitPrompt(prompt)),
                   onEditDraft: (text) {

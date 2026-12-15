@@ -8,10 +8,14 @@ import android.app.Service
 import android.content.Context
 import android.content.Intent
 import android.content.pm.ServiceInfo
+import android.media.AudioAttributes
+import android.media.AudioFormat
+import android.media.AudioTrack
 import android.net.wifi.WifiManager
 import android.os.Build
 import android.os.IBinder
 import android.os.PowerManager
+import android.os.SystemClock
 import io.github.kailian5922.agy_go.MainActivity
 import io.github.kailian5922.agy_go.R
 
@@ -19,9 +23,13 @@ import io.github.kailian5922.agy_go.R
  * ForegroundService keeping the on-device `agy acp` engine (and active SSH turns) alive when
  * the user switches apps or turns off the screen during a long agent turn.
  *
- * Acquires a non-reference-counted `PARTIAL_WAKE_LOCK` + low-latency `WifiLock` strictly while
- * at least one model turn is actively running, and releases both immediately once idle so standby
- * battery consumption stays minimal.
+ * - Holds a non-reference-counted `PARTIAL_WAKE_LOCK` + low-latency `WifiLock` while a model turn,
+ *   virtual display / phone control, remote-control tunnel, native ACP traffic window, or opt-in
+ *   continuous engine keep-alive is active.
+ * - Supports an opt-in zero-focus silent `AudioTrack` anchor (no audio focus requested, never pauses
+ *   music/video) strictly while backgrounded with an active workload, preventing aggressive Chinese
+ *   ROM background freezers (HyperOS / ColorOS / OriginOS / HarmonyOS) from throttling CPU or cutting
+ *   outbound sockets.
  */
 class AgyService : Service() {
 
@@ -35,6 +43,7 @@ class AgyService : Service() {
                 turnActive = false
                 phoneControlActive = false
                 remoteControlActive = false
+                nativeTrafficUntilMs = 0L
                 isInForeground = false
                 startPending = false
                 releaseActiveTurnLocksLocked()
@@ -50,6 +59,7 @@ class AgyService : Service() {
                     turnActive = false
                     phoneControlActive = false
                     remoteControlActive = false
+                    nativeTrafficUntilMs = 0L
                     startPending = false
                     releaseActiveTurnLocksLocked()
                     pending
@@ -65,15 +75,10 @@ class AgyService : Service() {
             }
             ACTION_SHUTDOWN_IDLE -> {
                 val (mustEnterForegroundFirst, stillNeeded, text) = synchronized(lockGuard) {
-                    val needed = runtimeRunning || turnActive || phoneControlActive || remoteControlActive
+                    val needed = runtimeRunning || shouldHoldLocksLocked()
                     val pending = startPending && !isInForeground
                     if (!needed) startPending = false
-                    val t = when {
-                        phoneControlActive -> PHONE_ACTIVE_TEXT
-                        remoteControlActive -> REMOTE_CONTROL_ACTIVE_TEXT
-                        runtimeRunning -> runtimeNotificationText
-                        else -> TURN_ONLY_TEXT
-                    }
+                    val t = currentNotificationTextLocked()
                     Triple(pending, needed, t)
                 }
                 if (stillNeeded) {
@@ -99,6 +104,7 @@ class AgyService : Service() {
                         turnActive = false
                         phoneControlActive = false
                         remoteControlActive = false
+                        nativeTrafficUntilMs = 0L
                         isInForeground = false
                         startPending = false
                         releaseActiveTurnLocksLocked()
@@ -106,39 +112,68 @@ class AgyService : Service() {
                     stopSelf()
                     return START_NOT_STICKY
                 }
+                synchronized(lockGuard) {
+                    syncLocksAndSilentAudioLocked(applicationContext)
+                }
                 return START_STICKY
             }
         }
     }
 
     private fun enterForegroundSafely(contentText: String): Boolean {
-        return try {
-            ensureChannel()
-            val notification = buildNotification(contentText)
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
-                startForeground(
-                    NOTIFICATION_ID,
-                    notification,
-                    ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE,
-                )
-            } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                startForeground(
-                    NOTIFICATION_ID,
-                    notification,
-                    ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC,
-                )
-            } else {
-                startForeground(NOTIFICATION_ID, notification)
+        ensureChannel()
+        val notification = buildNotification(contentText)
+        val wantMediaType = synchronized(lockGuard) { shouldPlaySilentAudioLocked() }
+        val errors = ArrayList<String>(3)
+
+        val candidates: List<Int?> = when {
+            Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE -> buildList {
+                if (wantMediaType) {
+                    add(
+                        ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE or
+                            ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK,
+                    )
+                }
+                add(ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE)
+                add(ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC)
+                add(null)
             }
-            synchronized(lockGuard) {
-                isInForeground = true
-                startPending = false
-                lastNotificationText = contentText
+            Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q -> buildList {
+                if (wantMediaType) {
+                    add(
+                        ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC or
+                            ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK,
+                    )
+                }
+                add(ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC)
+                add(null)
             }
-            true
-        } catch (_: Throwable) {
-            false
+            else -> listOf(null)
         }
+
+        for (fgsType in candidates) {
+            try {
+                if (fgsType != null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                    startForeground(NOTIFICATION_ID, notification, fgsType)
+                } else {
+                    startForeground(NOTIFICATION_ID, notification)
+                }
+                synchronized(lockGuard) {
+                    isInForeground = true
+                    startPending = false
+                    lastNotificationText = contentText
+                    activeFgsType = fgsType ?: 0
+                    lastForegroundError = null
+                }
+                return true
+            } catch (t: Throwable) {
+                errors.add("${fgsType ?: "legacy"}:${t.javaClass.simpleName}:${t.message}")
+            }
+        }
+        synchronized(lockGuard) {
+            lastForegroundError = errors.joinToString(" | ").take(240)
+        }
+        return false
     }
 
     override fun onTimeout(startId: Int, fgsType: Int) {
@@ -147,6 +182,7 @@ class AgyService : Service() {
             turnActive = false
             phoneControlActive = false
             remoteControlActive = false
+            nativeTrafficUntilMs = 0L
             isInForeground = false
             startPending = false
             releaseActiveTurnLocksLocked()
@@ -155,18 +191,38 @@ class AgyService : Service() {
         stopSelf(startId)
     }
 
+    override fun onTaskRemoved(rootIntent: Intent?) {
+        synchronized(lockGuard) {
+            runtimeRunning = false
+            turnActive = false
+            phoneControlActive = false
+            remoteControlActive = false
+            nativeTrafficUntilMs = 0L
+            isInForeground = false
+            startPending = false
+            lastNotificationText = null
+            releaseActiveTurnLocksLocked()
+        }
+        runCatching { RuntimeController.get(applicationContext).onAppTaskRemoved() }
+        runCatching { stopForeground(STOP_FOREGROUND_REMOVE) }
+        stopSelf()
+        super.onTaskRemoved(rootIntent)
+    }
+
     override fun onDestroy() {
         synchronized(lockGuard) {
             runtimeRunning = false
             turnActive = false
             phoneControlActive = false
             remoteControlActive = false
+            nativeTrafficUntilMs = 0L
             isInForeground = false
             startPending = false
             lastNotificationText = null
             releaseActiveTurnLocksLocked(releaseKernelAsync = false)
         }
         KernelWakeLock.releaseSync()
+        runCatching { RuntimeController.get(applicationContext).onServiceDestroyed() }
         runCatching { stopForeground(STOP_FOREGROUND_REMOVE) }
         // The service is the only owner of the managed `agy acp` / `agy remote-control serve`
         // processes. Once it is destroyed nobody can stop them from the UI, so reap them here
@@ -204,6 +260,7 @@ class AgyService : Service() {
                 NotificationManager.IMPORTANCE_LOW,
             ).apply {
                 description = "Keeps the on-device Antigravity CLI engine running in the background."
+                setShowBadge(false)
             }
             nm.createNotificationChannel(channel)
         }
@@ -237,16 +294,21 @@ class AgyService : Service() {
             Notification.Builder(this)
         }
 
-        return builder
+        builder
             .setContentTitle("AGY Go")
             .setContentText(contentText)
             .setSmallIcon(R.drawable.ic_stat_agy)
             .setOngoing(true)
+            .setOnlyAlertOnce(true)
+            .setCategory(Notification.CATEGORY_SERVICE)
             .setContentIntent(openPi)
             .addAction(
                 Notification.Action.Builder(null, "Stop", stopPi).build(),
             )
-            .build()
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            builder.setForegroundServiceBehavior(Notification.FOREGROUND_SERVICE_IMMEDIATE)
+        }
+        return builder.build()
     }
 
     companion object {
@@ -260,49 +322,60 @@ class AgyService : Service() {
         private const val TURN_ONLY_TEXT = "模型任务后台运行中…"
         private const val PHONE_ACTIVE_TEXT = "手机操控 / 虚拟屏后台运行中…"
         private const val REMOTE_CONTROL_ACTIVE_TEXT = "官方网页版远程隧道运行中…"
+        private const val SILENT_AUDIO_TEXT = "强力防冻结保活运行中…"
         private const val WAKE_LOCK_TIMEOUT_MS = 45L * 60L * 1000L
+        private const val NATIVE_TRAFFIC_WINDOW_MS = 90L * 1000L
+        private const val NATIVE_TRAFFIC_THROTTLE_MS = 15L * 1000L
 
         private val lockGuard = Any()
         @Volatile private var runtimeRunning: Boolean = false
         @Volatile private var turnActive: Boolean = false
         @Volatile private var phoneControlActive: Boolean = false
         @Volatile private var remoteControlActive: Boolean = false
+        @Volatile private var keepEngineAwake: Boolean = false
+        @Volatile private var silentAudioEnabled: Boolean = false
+        @Volatile private var appInBackground: Boolean = false
+        @Volatile private var nativeTrafficUntilMs: Long = 0L
+        @Volatile private var lastNativeTrafficTouchMs: Long = 0L
         @Volatile private var isInForeground: Boolean = false
         @Volatile private var startPending: Boolean = false
+        @Volatile private var activeFgsType: Int = 0
+        @Volatile private var lastForegroundError: String? = null
         @Volatile private var runtimeNotificationText: String = DEFAULT_RUNTIME_TEXT
         @Volatile private var lastNotificationText: String? = null
         private var wakeLock: PowerManager.WakeLock? = null
         private var wifiLock: WifiManager.WifiLock? = null
+        private var silentAudioTrack: AudioTrack? = null
 
         fun startForegroundService(context: Context, text: String) {
+            val appCtx = context.applicationContext ?: context
             val idleOnStart: Boolean
             synchronized(lockGuard) {
                 runtimeRunning = true
                 runtimeNotificationText = text
                 idleOnStart = !(turnActive || phoneControlActive || remoteControlActive)
+                syncLocksAndSilentAudioLocked(appCtx)
             }
             if (idleOnStart) {
                 KernelWakeLock.clearStaleLockAsync()
             }
-            launchOrUpdateService(context, text)
+            launchOrUpdateService(appCtx, text)
         }
 
         fun stopService(context: Context) {
+            val appCtx = context.applicationContext ?: context
             val notifText: String? = synchronized(lockGuard) {
                 runtimeRunning = false
-                when {
-                    phoneControlActive -> PHONE_ACTIVE_TEXT
-                    remoteControlActive -> REMOTE_CONTROL_ACTIVE_TEXT
-                    turnActive -> TURN_ONLY_TEXT
-                    else -> null
-                }
+                nativeTrafficUntilMs = 0L
+                syncLocksAndSilentAudioLocked(appCtx)
+                if (shouldHoldLocksLocked()) currentNotificationTextLocked() else null
             }
             if (notifText != null) {
-                launchOrUpdateService(context, notifText)
+                launchOrUpdateService(appCtx, notifText)
                 return
             }
             releaseActiveTurnLocks()
-            stopServiceSafely(context)
+            stopServiceSafely(appCtx)
         }
 
         /**
@@ -312,6 +385,51 @@ class AgyService : Service() {
          */
         fun setTurnActive(context: Context, active: Boolean) {
             updateLockState(context, nextTurnActive = active)
+        }
+
+        /**
+         * Updates user-configured background keep-alive policies and live app foreground state
+         * (driven by a headless Riverpod listener so background transitions fire even without VSync).
+         */
+        fun configureKeepAlive(
+            context: Context,
+            turnActive: Boolean? = null,
+            keepEngineAwake: Boolean? = null,
+            silentAudioAntiFreeze: Boolean? = null,
+            inBackground: Boolean? = null,
+        ) {
+            updateLockState(
+                context = context,
+                nextTurnActive = turnActive,
+                nextKeepEngineAwake = keepEngineAwake,
+                nextSilentAudioEnabled = silentAudioAntiFreeze,
+                nextAppInBackground = inBackground,
+            )
+        }
+
+        /**
+         * Native rolling heartbeat invoked from [AgyProcess] whenever ACP stdin/stdout frames flow,
+         * keeping CPU/Wi-Fi locks alive even if Flutter's UI thread is paused in the background.
+         */
+        fun noteNativeTraffic(context: Context) {
+            val now = SystemClock.elapsedRealtime()
+            if (now - lastNativeTrafficTouchMs < NATIVE_TRAFFIC_THROTTLE_MS) return
+            val appCtx = context.applicationContext ?: context
+            val shouldPromote: Boolean
+            val notifText: String
+            synchronized(lockGuard) {
+                if (!runtimeRunning) return
+                lastNativeTrafficTouchMs = now
+                nativeTrafficUntilMs = now + NATIVE_TRAFFIC_WINDOW_MS
+                val hadSilent = silentAudioTrack != null
+                syncLocksAndSilentAudioLocked(appCtx)
+                val nowSilent = silentAudioTrack != null
+                shouldPromote = !isInForeground || (nowSilent && !hadSilent)
+                notifText = currentNotificationTextLocked()
+            }
+            if (shouldPromote) {
+                launchOrUpdateService(appCtx, notifText)
+            }
         }
 
         /**
@@ -342,40 +460,92 @@ class AgyService : Service() {
             }
         }
 
+        /** Live keep-alive telemetry exposed to KeepAliveScreen via SystemPlugin. */
+        fun diagnostics(): Map<String, Any?> = synchronized(lockGuard) {
+            mapOf(
+                "foregroundServiceActive" to isInForeground,
+                "wakeLockHeld" to (wakeLock?.isHeld == true),
+                "wifiLockHeld" to (wifiLock?.isHeld == true),
+                "silentAudioActive" to (silentAudioTrack != null),
+                "keepEngineAwake" to keepEngineAwake,
+                "silentAudioEnabled" to silentAudioEnabled,
+                "activeFgsType" to activeFgsType,
+                "lastForegroundError" to lastForegroundError,
+            )
+        }
+
+        private fun isNativeTrafficFreshLocked(): Boolean =
+            nativeTrafficUntilMs > 0L && SystemClock.elapsedRealtime() < nativeTrafficUntilMs
+
+        private fun shouldHoldLocksLocked(): Boolean =
+            turnActive ||
+                phoneControlActive ||
+                remoteControlActive ||
+                (keepEngineAwake && runtimeRunning) ||
+                (runtimeRunning && isNativeTrafficFreshLocked())
+
+        private fun shouldPlaySilentAudioLocked(): Boolean =
+            silentAudioEnabled && appInBackground && shouldHoldLocksLocked()
+
+        private fun currentNotificationTextLocked(): String = when {
+            shouldPlaySilentAudioLocked() -> SILENT_AUDIO_TEXT
+            phoneControlActive -> PHONE_ACTIVE_TEXT
+            remoteControlActive -> REMOTE_CONTROL_ACTIVE_TEXT
+            runtimeRunning -> runtimeNotificationText
+            else -> TURN_ONLY_TEXT
+        }
+
+        private fun syncLocksAndSilentAudioLocked(appCtx: Context) {
+            if (shouldHoldLocksLocked()) {
+                acquireActiveTurnLocksLocked(appCtx)
+            } else {
+                releaseWakeAndWifiLocksLocked()
+            }
+            if (shouldPlaySilentAudioLocked()) {
+                startSilentAudioLocked()
+            } else {
+                stopSilentAudioLocked()
+            }
+        }
+
         private fun updateLockState(
             context: Context,
             nextTurnActive: Boolean? = null,
             nextPhoneActive: Boolean? = null,
             nextRemoteControlActive: Boolean? = null,
+            nextKeepEngineAwake: Boolean? = null,
+            nextSilentAudioEnabled: Boolean? = null,
+            nextAppInBackground: Boolean? = null,
         ) {
             val appCtx = context.applicationContext ?: context
-            val holdLocks: Boolean
             val shouldKeepService: Boolean
             val notifText: String
             val textChanged: Boolean
+            val silentChanged: Boolean
             synchronized(lockGuard) {
-                if (nextTurnActive != null) turnActive = nextTurnActive
+                val prevSilent = silentAudioTrack != null
+                if (nextTurnActive != null) {
+                    turnActive = nextTurnActive
+                    if (!nextTurnActive) nativeTrafficUntilMs = 0L
+                }
                 if (nextPhoneActive != null) phoneControlActive = nextPhoneActive
                 if (nextRemoteControlActive != null) remoteControlActive = nextRemoteControlActive
-                holdLocks = turnActive || phoneControlActive || remoteControlActive
-                shouldKeepService = runtimeRunning || holdLocks
-                notifText = when {
-                    phoneControlActive -> PHONE_ACTIVE_TEXT
-                    remoteControlActive -> REMOTE_CONTROL_ACTIVE_TEXT
-                    runtimeRunning -> runtimeNotificationText
-                    else -> TURN_ONLY_TEXT
-                }
+                if (nextKeepEngineAwake != null) keepEngineAwake = nextKeepEngineAwake
+                if (nextSilentAudioEnabled != null) silentAudioEnabled = nextSilentAudioEnabled
+                if (nextAppInBackground != null) appInBackground = nextAppInBackground
+
+                shouldKeepService = runtimeRunning || shouldHoldLocksLocked()
+                syncLocksAndSilentAudioLocked(appCtx)
+                val nowSilent = silentAudioTrack != null
+                silentChanged = nowSilent != prevSilent
+                notifText = currentNotificationTextLocked()
                 textChanged = lastNotificationText != notifText
-                if (holdLocks) {
-                    acquireActiveTurnLocksLocked(appCtx)
-                } else {
-                    releaseActiveTurnLocksLocked()
-                }
             }
             if (shouldKeepService &&
                 (nextTurnActive == true ||
                     nextPhoneActive == true ||
                     nextRemoteControlActive == true ||
+                    silentChanged ||
                     textChanged)
             ) {
                 launchOrUpdateService(appCtx, notifText)
@@ -448,6 +618,49 @@ class AgyService : Service() {
             KernelWakeLock.setHeld(true)
         }
 
+        private fun startSilentAudioLocked() {
+            if (silentAudioTrack != null) return
+            runCatching {
+                val sampleRate = 8000
+                val frames = 1600 // 200ms looping silence
+                val silence = ShortArray(frames)
+                val attrs = AudioAttributes.Builder()
+                    .setUsage(AudioAttributes.USAGE_MEDIA)
+                    .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
+                    .build()
+                val format = AudioFormat.Builder()
+                    .setEncoding(AudioFormat.ENCODING_PCM_16BIT)
+                    .setSampleRate(sampleRate)
+                    .setChannelMask(AudioFormat.CHANNEL_OUT_MONO)
+                    .build()
+                val track = AudioTrack.Builder()
+                    .setAudioAttributes(attrs)
+                    .setAudioFormat(format)
+                    .setTransferMode(AudioTrack.MODE_STATIC)
+                    .setBufferSizeInBytes(frames * 2)
+                    .build()
+                if (track.state != AudioTrack.STATE_INITIALIZED) {
+                    track.release()
+                    return
+                }
+                track.write(silence, 0, silence.size)
+                track.setLoopPoints(0, frames, -1)
+                track.setVolume(0f)
+                // Deliberately do NOT request AudioFocus so music/videos never pause.
+                track.play()
+                silentAudioTrack = track
+            }
+        }
+
+        private fun stopSilentAudioLocked() {
+            val track = silentAudioTrack ?: return
+            silentAudioTrack = null
+            runCatching { track.pause() }
+            runCatching { track.flush() }
+            runCatching { track.stop() }
+            runCatching { track.release() }
+        }
+
         private fun releaseActiveTurnLocksLocked(releaseKernelAsync: Boolean = true) {
             runCatching {
                 wakeLock?.let { if (it.isHeld) it.release() }
@@ -458,6 +671,11 @@ class AgyService : Service() {
             if (releaseKernelAsync) {
                 KernelWakeLock.setHeld(false)
             }
+        }
+
+        private fun releaseActiveTurnLocksLocked() {
+            releaseWakeAndWifiLocksLocked()
+            stopSilentAudioLocked()
         }
 
         private fun launchOrUpdateService(context: Context, text: String) {
@@ -484,3 +702,4 @@ class AgyService : Service() {
         }
     }
 }
+

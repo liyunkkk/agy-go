@@ -1211,7 +1211,7 @@ Future<void> showHostSwitcherSheet(
                       icon: AppIcons.thisPhone,
                       title: '本机',
                       subtitle: runtime.isRunning
-                          ? '运行中 (${runtime.executionMode})'
+                          ? '运行中 (${runtime.executionModeDisplayLabel})'
                           : (runtime.installedVersion != null
                                 ? '已安装 v${runtime.installedVersion}'
                                 : '未安装官方 agy'),

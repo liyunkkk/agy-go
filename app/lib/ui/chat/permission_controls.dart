@@ -138,7 +138,9 @@ class PermissionStatusPill extends ConsumerWidget {
         hairline: tint.withValues(alpha: 0.4),
       ),
       onTap: () => unawaited(showApprovalModeSheet(context, ref)),
-      child: Padding(
+      child: ConstrainedBox(
+        constraints: const BoxConstraints(minHeight: 32),
+        child: Padding(
           padding: const EdgeInsets.fromLTRB(10, 6, 8, 6),
           child: Row(
             mainAxisSize: MainAxisSize.min,
@@ -179,6 +181,7 @@ class PermissionStatusPill extends ConsumerWidget {
             ],
           ),
         ),
+      ),
     );
 
     if (inline) return pill;

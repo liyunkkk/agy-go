@@ -24,6 +24,7 @@ import '../workspace/workspace_screen.dart';
 import 'activity_strip.dart';
 import 'diff_and_output_page.dart';
 import 'permission_controls.dart';
+import 'subagent_panel.dart';
 import 'tool_format.dart';
 
 /// Conversation details, live plan checklist, tool trajectory & diffs page.
@@ -289,6 +290,15 @@ class _SessionDetailPageState extends ConsumerState<SessionDetailPage> {
               ],
             ),
         ] else if (_tab == 2) ...[
+          if (extractSubagentNodes(toolCalls) case final subNodes
+              when subNodes.isNotEmpty)
+            Padding(
+              padding: const EdgeInsets.fromLTRB(16, 0, 16, 12),
+              child: SubagentLineageCard(
+                nodes: subNodes,
+                initiallyExpanded: true,
+              ),
+            ),
           if (toolCalls.isEmpty)
             const EmptyView(
               icon: AppIcons.terminal,
@@ -296,34 +306,56 @@ class _SessionDetailPageState extends ConsumerState<SessionDetailPage> {
               message: '本对话中的命令执行、文件读写和 MCP 调用会按时间顺序记录在这里。',
             )
           else
-            ListPageCard(
-              title: '共 ${toolCalls.length} 次工具调用',
-              children: [
-                for (final tc in toolCalls.reversed)
-                  ListPageRow(
-                    icon: _toolIcon(tc.kind),
-                    iconColor: _toolStatusColor(tc.status, scheme, dsh),
-                    title: formatNativeToolLiveStatus(
-                      tc,
-                      workspaceCwd: chat.sessionCwd,
-                    ),
-                    subtitle: tc.locations.isNotEmpty
-                        ? tc.locations
-                              .map(
-                                (l) => displayToolPath(
-                                  l.path,
-                                  workspaceCwd: chat.sessionCwd,
-                                ),
-                              )
-                              .join(', ')
-                        : formatToolSummary(
-                            tc,
-                            workspaceCwd: chat.sessionCwd,
-                          ),
-                    meta: _toolStatusLabel(tc.status),
-                    chevron: false,
-                  ),
-              ],
+            Builder(
+              builder: (context) {
+                final records = <({
+                  AcpToolCall call,
+                  String turnItemId,
+                  int turnNumber,
+                  DateTime timestamp,
+                })>[];
+                var turnNo = 0;
+                for (final item in chat.transcript.items) {
+                  if (item is AssistantTranscriptItem) {
+                    turnNo++;
+                    for (final tc in item.toolCalls) {
+                      records.add((
+                        call: tc,
+                        turnItemId: item.id,
+                        turnNumber: turnNo,
+                        timestamp: item.timestamp,
+                      ));
+                    }
+                  }
+                }
+                String hhmm(DateTime ts) {
+                  final l = ts.toLocal();
+                  return '${l.hour.toString().padLeft(2, '0')}:${l.minute.toString().padLeft(2, '0')}';
+                }
+                return ListPageCard(
+                  title: '共 ${records.length} 次工具调用（点击跳转到对应对话）',
+                  children: [
+                    for (final rec in records.reversed)
+                      ListPageRow(
+                        icon: _toolIcon(rec.call.kind),
+                        iconColor: _toolStatusColor(rec.call.status, scheme, dsh),
+                        title: formatNativeToolLiveStatus(
+                          rec.call,
+                          workspaceCwd: chat.sessionCwd,
+                        ),
+                        subtitle:
+                            '第 ${rec.turnNumber} 轮 · ${hhmm(rec.timestamp)} · ${rec.call.locations.isNotEmpty ? rec.call.locations.map((l) => displayToolPath(l.path, workspaceCwd: chat.sessionCwd)).join(', ') : formatToolSummary(rec.call, workspaceCwd: chat.sessionCwd)}',
+                        meta: _toolStatusLabel(rec.call.status),
+                        onTap: () {
+                          ref
+                              .read(chatScrollTargetProvider.notifier)
+                              .jumpTo(rec.turnItemId);
+                          Navigator.of(context).pop();
+                        },
+                      ),
+                  ],
+                );
+              },
             ),
         ] else ...[
           if (diffs.isEmpty)

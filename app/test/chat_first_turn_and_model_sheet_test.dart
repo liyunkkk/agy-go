@@ -716,13 +716,38 @@ void main() {
 
       final actRect = tester.getRect(find.byType(ActivityStrip));
       final permRect = tester.getRect(find.byType(PermissionStatusPill));
-      // Both capsules share the same horizontal row and Activity sits to the left of Permission.
-      expect((actRect.center.dy - permRect.center.dy).abs(), lessThan(4));
+      // Both capsules share the same horizontal row, identical height, and Activity sits left of Permission.
+      expect((actRect.center.dy - permRect.center.dy).abs(), lessThan(2));
+      expect((actRect.height - permRect.height).abs(), lessThan(1.5));
       expect(actRect.right, lessThanOrEqualTo(permRect.left));
 
-      // Cancel cleanly before teardown so ActivityStrip's periodic timer stops cleanly.
-      await container.read(chatProvider.notifier).cancel();
-      await tester.pump();
+      // Emit a 5/5 completed plan and finish the turn: both capsules must STILL match height cleanly
+      // without inflating PermissionStatusPill or duplicating "5/5".
+      agent.sendNotification('session/update', {
+        'sessionId': 'sess-inline',
+        'update': {
+          'sessionUpdate': 'plan',
+          'entries': [
+            for (var i = 1; i <= 5; i++)
+              {'content': 'Step $i', 'status': 'completed', 'priority': 'medium'},
+          ],
+        },
+      });
+      if (!pendingPrompt.isCompleted) {
+        pendingPrompt.complete({'stopReason': 'end_turn'});
+      }
+      await tester.pumpAndSettle();
+
+      expect(find.text('计划完成'), findsOneWidget);
+      expect(find.text('5/5'), findsOneWidget);
+      expect(find.text('计划完成 5/5'), findsNothing);
+      expect(find.text('完全放行'), findsOneWidget);
+
+      final doneActRect = tester.getRect(find.byType(ActivityStrip));
+      final donePermRect = tester.getRect(find.byType(PermissionStatusPill));
+      expect((doneActRect.center.dy - donePermRect.center.dy).abs(), lessThan(2));
+      expect((doneActRect.height - donePermRect.height).abs(), lessThan(1.5));
+      expect(donePermRect.height, lessThanOrEqualTo(36));
     },
   );
 }

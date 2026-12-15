@@ -18,7 +18,9 @@ import '../../state/settings_state.dart';
 import '../chat/chat_screen.dart';
 import '../engine/engine_screen.dart';
 import '../engine/runtime_mode_sheet.dart';
+import '../features/activity_heatmap_page.dart';
 import '../features/all_features_page.dart';
+import '../features/schedules_page.dart';
 import '../pet/starling_pet.dart';
 import '../phone/phone_control_screen.dart';
 import '../remote/ssh_hosts_screen.dart';
@@ -62,9 +64,13 @@ class _HomeShellState extends ConsumerState<HomeShell>
 
   late final Listenable _sideMotion = Listenable.merge([_drawer, _quickPanel]);
 
+  /// Material 3 Expanded Window Size Class breakpoint for persistent left sidebar split layout.
+  static const double wideSplitBreakpoint = 840.0;
+
   late bool _open = widget.initiallyOpen;
   bool _quickPanelOpen = false;
   bool _runtimePickerPrompted = false;
+  bool _railCollapsed = false;
 
   @override
   void initState() {
@@ -177,6 +183,8 @@ class _HomeShellState extends ConsumerState<HomeShell>
       DrawerDestination.files => const WorkspaceScreen(),
       DrawerDestination.remote => const SshHostsScreen(),
       DrawerDestination.terminal => const TerminalScreen(),
+      DrawerDestination.schedules => const SchedulesPage(),
+      DrawerDestination.heatmap => const ActivityHeatmapPage(),
       DrawerDestination.phone => const PhoneControlScreen(),
       DrawerDestination.pet => const PetSettingsPage(),
       DrawerDestination.share => const ShareScreen(),
@@ -251,6 +259,7 @@ class _HomeShellState extends ConsumerState<HomeShell>
       localRuntimeProvider.select(
         (r) => (
           hydrated: r.hydrated,
+          appineSup: r.status.appineSupported,
           nativeSup: r.status.nativeSupported,
           prootSup: r.status.prootSupported,
         ),
@@ -261,7 +270,9 @@ class _HomeShellState extends ConsumerState<HomeShell>
         startupChoice.loaded &&
         !startupChoice.chosen &&
         runtimeCaps.hydrated &&
-        (runtimeCaps.nativeSup || runtimeCaps.prootSup)) {
+        (runtimeCaps.appineSup ||
+            runtimeCaps.nativeSup ||
+            runtimeCaps.prootSup)) {
       _runtimePickerPrompted = true;
       WidgetsBinding.instance.addPostFrameCallback((_) {
         if (!mounted) return;
@@ -270,21 +281,28 @@ class _HomeShellState extends ConsumerState<HomeShell>
         );
       });
     }
+    final isWide =
+        MediaQuery.sizeOf(context).width >= wideSplitBreakpoint;
+    final showWideRail = isWide && !_railCollapsed;
+    final onMenuPressed = isWide
+        ? () => setState(() => _railCollapsed = !_railCollapsed)
+        : _openDrawer;
+
     final chat =
-        widget.chatBuilder?.call(_openDrawer) ??
+        widget.chatBuilder?.call(onMenuPressed) ??
         ChatScreen(
-          onOpenDrawer: _openDrawer,
+          onOpenDrawer: onMenuPressed,
           onOpenQuickPanel: _openQuickPanel,
           onOpenDestination: _openDestination,
         );
 
     return PopScope(
-      canPop: !_open && !_quickPanelOpen,
+      canPop: (!_open || isWide) && !_quickPanelOpen,
       onPopInvokedWithResult: (didPop, _) {
         if (didPop) return;
         if (_quickPanelOpen) {
           _closeQuickPanel();
-        } else {
+        } else if (!isWide) {
           _closeDrawer();
         }
       },
@@ -301,40 +319,82 @@ class _HomeShellState extends ConsumerState<HomeShell>
             body: Stack(
               fit: StackFit.expand,
               children: [
-                ExcludeSemantics(
-                  excluding: _open || _quickPanelOpen,
-                  child: _SideParallax(
-                    motion: _sideMotion,
-                    drawer: _drawer,
-                    drawerWidth: width,
-                    quickPanel: _quickPanel,
-                    quickPanelWidth: _quickPanelWidth(context),
-                    child: RawGestureDetector(
-                      behavior: HitTestBehavior.translucent,
-                      gestures: {
-                        ..._drawerGestures,
-                        if (quickPanelOn) ..._quickPanelGestures,
-                      },
-                      child: chat,
-                    ),
-                  ),
-                ),
-                Positioned.fill(
-                  child: RawGestureDetector(
-                    behavior: HitTestBehavior.deferToChild,
-                    gestures: _drawerGestures,
-                    child: _DrawerOverlay(
-                      animation: _drawer,
-                      width: width,
-                      drawer: SessionsDrawer(
-                        onClose: _closeDrawer,
-                        onOpen: _openDestination,
-                        drawerMotion: _drawer,
+                if (isWide)
+                  ExcludeSemantics(
+                    excluding: _quickPanelOpen,
+                    child: LiquidGlassMotionScope(
+                      repaint: _sideMotion,
+                      child: Row(
+                        key: const ValueKey('home-wide-split'),
+                        children: [
+                          if (showWideRail) ...[
+                            SizedBox(
+                              key: const ValueKey('home-wide-sidebar'),
+                              width: 308,
+                              child: SessionsDrawer(
+                                onClose: () =>
+                                    setState(() => _railCollapsed = true),
+                                onOpen: _openDestination,
+                                drawerMotion: kAlwaysCompleteAnimation,
+                              ),
+                            ),
+                            VerticalDivider(
+                              width: 1,
+                              thickness: 1,
+                              color: Theme.of(
+                                context,
+                              ).colorScheme.outlineVariant.withValues(alpha: 0.28),
+                            ),
+                          ],
+                          Expanded(
+                            child: RawGestureDetector(
+                              behavior: HitTestBehavior.translucent,
+                              gestures: quickPanelOn
+                                  ? _quickPanelGestures
+                                  : const {},
+                              child: chat,
+                            ),
+                          ),
+                        ],
                       ),
-                      onClose: _closeDrawer,
+                    ),
+                  )
+                else ...[
+                  ExcludeSemantics(
+                    excluding: _open || _quickPanelOpen,
+                    child: _SideParallax(
+                      motion: _sideMotion,
+                      drawer: _drawer,
+                      drawerWidth: width,
+                      quickPanel: _quickPanel,
+                      quickPanelWidth: _quickPanelWidth(context),
+                      child: RawGestureDetector(
+                        behavior: HitTestBehavior.translucent,
+                        gestures: {
+                          ..._drawerGestures,
+                          if (quickPanelOn) ..._quickPanelGestures,
+                        },
+                        child: chat,
+                      ),
                     ),
                   ),
-                ),
+                  Positioned.fill(
+                    child: RawGestureDetector(
+                      behavior: HitTestBehavior.deferToChild,
+                      gestures: _drawerGestures,
+                      child: _DrawerOverlay(
+                        animation: _drawer,
+                        width: width,
+                        drawer: SessionsDrawer(
+                          onClose: _closeDrawer,
+                          onOpen: _openDestination,
+                          drawerMotion: _drawer,
+                        ),
+                        onClose: _closeDrawer,
+                      ),
+                    ),
+                  ),
+                ],
                 Positioned.fill(
                   child: RawGestureDetector(
                     behavior: HitTestBehavior.deferToChild,

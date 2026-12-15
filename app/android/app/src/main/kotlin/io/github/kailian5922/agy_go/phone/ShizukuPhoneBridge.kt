@@ -10,6 +10,7 @@ import android.os.Build
 import android.os.IBinder
 import android.os.Looper
 import android.util.Base64
+import android.util.Log
 import android.view.Display
 import android.view.Surface
 import org.json.JSONArray
@@ -80,6 +81,8 @@ class ShizukuPhoneBridge(private val appContext: Context) {
     @Volatile private var allowShizukuFallback: Boolean = true
     @Volatile private var cachedDisplays: List<DisplayInfoModel> = emptyList()
     @Volatile var lastErrorMessage: String? = null
+        private set
+    @Volatile var lastUiDumpDiagnostic: String? = null
         private set
     private val pendingBindLatch = AtomicReference<CountDownLatch?>(null)
 
@@ -698,8 +701,43 @@ class ShizukuPhoneBridge(private val appContext: Context) {
         }
     }
 
-    fun readScreenTree(displayId: Int = Display.DEFAULT_DISPLAY, maxNodes: Int = 140): JSONObject? {
-        val svc = ensureService() ?: return null
+    fun dumpUiXml(displayId: Int = Display.DEFAULT_DISPLAY): String {
+        val svc = ensureService() ?: run {
+            lastUiDumpDiagnostic = lastErrorMessage ?: "Shizuku UserService 未连接"
+            return ""
+        }
+        return try {
+            val xml = svc.dumpUiHierarchyXml(displayId).orEmpty()
+            if (xml.isBlank() || !xml.contains("<node ")) {
+                val remoteDiag = try {
+                    svc.lastError?.takeIf { it.isNotBlank() }
+                } catch (e: Throwable) {
+                    "getLastErrorErr=${e.javaClass.simpleName}:${e.message}"
+                }
+                val diag = remoteDiag ?: "Shizuku dumpUiHierarchyXml(display=$displayId) returned 0 nodes"
+                lastUiDumpDiagnostic = diag
+                runCatching { Log.w(LOG_TAG, "UI dump empty on display $displayId: $diag") }
+            } else {
+                lastUiDumpDiagnostic = null
+            }
+            xml
+        } catch (t: Throwable) {
+            val diag = "dumpUiXml(display=$displayId) IPC error: ${t.javaClass.simpleName}: ${t.message}"
+            lastUiDumpDiagnostic = diag
+            runCatching { Log.w(LOG_TAG, diag, t) }
+            ""
+        }
+    }
+
+    fun readScreenTree(
+        displayId: Int = Display.DEFAULT_DISPLAY,
+        maxNodes: Int = 140,
+        preloadedXml: String? = null,
+    ): JSONObject? {
+        val svc = ensureService() ?: run {
+            lastUiDumpDiagnostic = lastErrorMessage ?: "Shizuku UserService 未连接"
+            return null
+        }
         return try {
             val dims = getDisplayDimensions(displayId)
             val fg = try {
@@ -707,10 +745,17 @@ class ShizukuPhoneBridge(private val appContext: Context) {
             } catch (_: Throwable) {
                 null
             }
-            val xml = try {
-                svc.dumpUiHierarchyXml(displayId).orEmpty()
-            } catch (_: Throwable) {
-                ""
+            val xml = if (preloadedXml != null) {
+                if ((preloadedXml.isBlank() || !preloadedXml.contains("<node ")) && lastUiDumpDiagnostic.isNullOrBlank()) {
+                    lastUiDumpDiagnostic = try {
+                        svc.lastError?.takeIf { it.isNotBlank() }
+                    } catch (_: Throwable) {
+                        null
+                    }
+                }
+                preloadedXml
+            } else {
+                dumpUiXml(displayId)
             }
             RutoUiXmlParser.parseUiHierarchyXml(
                 xml = xml,
@@ -719,8 +764,12 @@ class ShizukuPhoneBridge(private val appContext: Context) {
                 height = dims?.second ?: 0,
                 fallbackPackage = fg,
                 maxNodes = maxNodes,
+                diagnostic = lastUiDumpDiagnostic,
             )
-        } catch (_: Throwable) {
+        } catch (t: Throwable) {
+            val diag = "readScreenTree(display=$displayId) error: ${t.javaClass.simpleName}: ${t.message}"
+            lastUiDumpDiagnostic = diag
+            runCatching { Log.w(LOG_TAG, diag, t) }
             null
         }
     }
@@ -742,10 +791,11 @@ class ShizukuPhoneBridge(private val appContext: Context) {
         displayId: Int = Display.DEFAULT_DISPLAY,
         tapX: Float? = null,
         tapY: Float? = null,
+        preloadedXml: String? = null,
     ): Pair<String, String> {
-        val svc = ensureService() ?: return "" to ""
+        val xml = preloadedXml ?: dumpUiXml(displayId)
+        if (xml.isBlank()) return "" to ""
         return try {
-            val xml = svc.dumpUiHierarchyXml(displayId).orEmpty()
             RutoUiXmlParser.extractSafetySnippetsFromXml(xml, tapX?.toInt(), tapY?.toInt())
         } catch (_: Throwable) {
             "" to ""
@@ -1082,7 +1132,8 @@ class ShizukuPhoneBridge(private val appContext: Context) {
 
     companion object {
         const val SHIZUKU_PACKAGE = "moe.shizuku.privileged.api"
+        private const val LOG_TAG = "AgyShizuku"
         private const val REQ_SHIZUKU_PERMISSION = 49201
-        private const val USER_SERVICE_VERSION = 4
+        private const val USER_SERVICE_VERSION = 5
     }
 }
