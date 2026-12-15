@@ -300,10 +300,14 @@ void main() {
           .selectThoughtLevel('xhigh');
       expect(thoughtOk, isTrue);
       expect(
-        container.read(settingsProvider).preferredModelId,
+        container.read(chatProvider).modelConfigOption?.currentValue,
         'gemini-4-hydrogen',
       );
-      expect(container.read(settingsProvider).preferredThoughtLevel, 'xhigh');
+      expect(
+        container.read(chatProvider).thoughtLevelOption?.currentValue,
+        'xhigh',
+      );
+      expect(container.read(settingsProvider).preferredModelId, isNull);
 
       // 4. Send the VERY FIRST message in the new workspace!
       await container.read(chatProvider.notifier).send('你好，这是第一句话');

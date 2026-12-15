@@ -733,6 +733,73 @@ class ChatController extends Notifier<ChatState> {
     return true;
   }
 
+  static const _kSessionModelPrefs = 'agy.sessionModelPrefs.v1';
+
+  final Map<String, ({String? modelId, String? thoughtLevel})>
+  _sessionModelPrefs = {};
+  bool _sessionModelPrefsLoaded = false;
+  String? _draftManualModelId;
+  String? _draftManualThoughtLevel;
+
+  Future<void> _ensureSessionModelPrefsLoaded() async {
+    if (_sessionModelPrefsLoaded) return;
+    _sessionModelPrefsLoaded = true;
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      final raw = prefs.getString(_kSessionModelPrefs);
+      if (raw == null || raw.isEmpty) return;
+      final decoded = jsonDecode(raw);
+      if (decoded is! Map) return;
+      for (final entry in decoded.entries) {
+        final sid = entry.key;
+        final val = entry.value;
+        if (sid is String && val is Map) {
+          final modelId = val['model'] as String?;
+          final thought = val['thought'] as String?;
+          if ((modelId != null && modelId.isNotEmpty) ||
+              (thought != null && thought.isNotEmpty)) {
+            _sessionModelPrefs[sid] = (
+              modelId: modelId,
+              thoughtLevel: thought,
+            );
+          }
+        }
+      }
+    } catch (_) {}
+  }
+
+  Future<void> _saveSessionModelPref(
+    String sid, {
+    String? modelId,
+    String? thoughtLevel,
+  }) async {
+    if (sid.isEmpty) return;
+    await _ensureSessionModelPrefsLoaded();
+    final prev = _sessionModelPrefs[sid];
+    final nextModel = (modelId != null && modelId.isNotEmpty)
+        ? modelId
+        : prev?.modelId;
+    final nextThought = (thoughtLevel != null && thoughtLevel.isNotEmpty)
+        ? thoughtLevel
+        : prev?.thoughtLevel;
+    if (nextModel == null && nextThought == null) return;
+    _sessionModelPrefs[sid] = (
+      modelId: nextModel,
+      thoughtLevel: nextThought,
+    );
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      final payload = jsonEncode({
+        for (final e in _sessionModelPrefs.entries)
+          e.key: {
+            if (e.value.modelId != null) 'model': e.value.modelId,
+            if (e.value.thoughtLevel != null) 'thought': e.value.thoughtLevel,
+          },
+      });
+      await prefs.setString(_kSessionModelPrefs, payload);
+    } catch (_) {}
+  }
+
   @override
   ChatState build() {
     // Watch ONLY the active connection value (not sessionsProvider.currentSessionId!)
@@ -758,6 +825,8 @@ class ChatController extends Notifier<ChatState> {
     _cachedModes = null;
     _cachedConfigOptions = const [];
     _cachedThoughtByModel.clear();
+    _draftManualModelId = null;
+    _draftManualThoughtLevel = null;
     _loadGeneration++;
 
     ref.onDispose(() {
@@ -935,9 +1004,8 @@ class ChatController extends Notifier<ChatState> {
     List<AcpConfigOption> base,
   ) {
     if (base.isEmpty) return base;
-    final settings = ref.read(settingsProvider);
-    final prefModel = settings.preferredModelId;
-    final prefThought = settings.preferredThoughtLevel;
+    final prefModel = _draftManualModelId;
+    final prefThought = _draftManualThoughtLevel;
     final selectedModel = prefModel != null &&
             base.any(
               (c) =>
@@ -1069,6 +1137,8 @@ class ChatController extends Notifier<ChatState> {
 
     if (next == null || next.isEmpty) {
       _ownedSessionId = null;
+      _draftManualModelId = null;
+      _draftManualThoughtLevel = null;
       _loadGeneration++;
       final cached = _applyLocalPreferencesToCatalog(_cachedConfigOptions);
       state = ChatState(
@@ -1381,13 +1451,14 @@ class ChatController extends Notifier<ChatState> {
   Future<List<AcpConfigOption>> _applyPreferredModelAndThought(
     HostConnection conn,
     String sid,
-    List<AcpConfigOption> initialConfigs,
-  ) async {
+    List<AcpConfigOption> initialConfigs, {
+    String? overrideModel,
+    String? overrideThought,
+  }) async {
     var configs = initialConfigs;
     if (configs.isEmpty) return configs;
-    final settings = ref.read(settingsProvider);
 
-    final prefModel = settings.preferredModelId;
+    final prefModel = overrideModel ?? _draftManualModelId;
     final modelOpt = configs.where((c) => c.isModelOption).firstOrNull;
     if (prefModel != null &&
         modelOpt != null &&
@@ -1407,7 +1478,7 @@ class ChatController extends Notifier<ChatState> {
       }
     }
 
-    final prefThought = settings.preferredThoughtLevel;
+    final prefThought = overrideThought ?? _draftManualThoughtLevel;
     final thoughtOpt = configs.where((c) => c.isThoughtLevelOption).firstOrNull;
     if (prefThought != null &&
         thoughtOpt != null &&
@@ -1470,17 +1541,36 @@ class ChatController extends Notifier<ChatState> {
       }
       if (!ref.mounted || _loadGeneration != gen) return;
       if (handle.modes != null) _cachedModes = handle.modes;
-      if (handle.configOptions.isNotEmpty) {
-        _recordAndPersistCatalog(conn, handle.configOptions);
+      var resolvedConfigs = handle.configOptions.isNotEmpty
+          ? handle.configOptions
+          : state.transcript.configOptions;
+      await _ensureSessionModelPrefsLoaded();
+      if (!ref.mounted || _loadGeneration != gen) return;
+      final savedPref = _sessionModelPrefs[handle.sessionId];
+      if (savedPref != null &&
+          (savedPref.modelId != null || savedPref.thoughtLevel != null) &&
+          resolvedConfigs.isNotEmpty) {
+        final restored = await _applyPreferredModelAndThought(
+          conn,
+          handle.sessionId,
+          resolvedConfigs,
+          overrideModel: savedPref.modelId,
+          overrideThought: savedPref.thoughtLevel,
+        );
+        if (!ref.mounted || _loadGeneration != gen) return;
+        if (restored.isNotEmpty) {
+          resolvedConfigs = restored;
+        }
+      }
+      if (resolvedConfigs.isNotEmpty) {
+        _recordAndPersistCatalog(conn, resolvedConfigs);
       }
       state = state.copyWith(
         sessionId: handle.sessionId,
         sessionCwd: effectiveCwd,
         transcript: state.transcript.finishAllStreaming().copyWith(
           modes: handle.modes ?? state.transcript.modes,
-          configOptions: handle.configOptions.isNotEmpty
-              ? handle.configOptions
-              : state.transcript.configOptions,
+          configOptions: resolvedConfigs,
         ),
         isLoadingSession: false,
         authRequired: false,
@@ -1679,8 +1769,7 @@ class ChatController extends Notifier<ChatState> {
     if (state.activeRpcSessionId == null &&
         _cachedConfigOptions.isNotEmpty &&
         _cachedThoughtByModel.containsKey(modelValue)) {
-      await ref.read(settingsProvider.notifier).setPreferredModelId(modelValue);
-      if (!ref.mounted || _activeConn != conn) return false;
+      _draftManualModelId = modelValue;
       final nextConfigs = _applyLocalPreferencesToCatalog(_cachedConfigOptions);
       _recordAndPersistCatalog(conn, nextConfigs);
       state = state.copyWith(
@@ -1692,11 +1781,7 @@ class ChatController extends Notifier<ChatState> {
           .firstOrNull
           ?.currentValue;
       if (newThought is String && newThought.isNotEmpty) {
-        unawaited(
-          ref
-              .read(settingsProvider.notifier)
-              .setPreferredThoughtLevel(newThought),
-        );
+        _draftManualThoughtLevel = newThought;
       }
       return true;
     }
@@ -1749,20 +1834,24 @@ class ChatController extends Notifier<ChatState> {
       if (resolvedConfigs.isNotEmpty) {
         _recordAndPersistCatalog(conn, resolvedConfigs);
       }
-      unawaited(
-        ref.read(settingsProvider.notifier).setPreferredModelId(modelValue),
-      );
-      // Persist the resulting thought level for this model if advertised.
       final newThought = resolvedConfigs
           .where((c) => c.isThoughtLevelOption)
           .firstOrNull
           ?.currentValue;
-      if (newThought is String && newThought.isNotEmpty) {
+      final thoughtStr = (newThought is String && newThought.isNotEmpty)
+          ? newThought
+          : null;
+      if (state.sessionId != null) {
         unawaited(
-          ref
-              .read(settingsProvider.notifier)
-              .setPreferredThoughtLevel(newThought),
+          _saveSessionModelPref(
+            sid,
+            modelId: modelValue,
+            thoughtLevel: thoughtStr,
+          ),
         );
+      } else {
+        _draftManualModelId = modelValue;
+        if (thoughtStr != null) _draftManualThoughtLevel = thoughtStr;
       }
       return true;
     } catch (e) {
@@ -1785,10 +1874,7 @@ class ChatController extends Notifier<ChatState> {
 
     final thoughtOpt = state.thoughtLevelOption;
     if (state.activeRpcSessionId == null && thoughtOpt != null) {
-      await ref
-          .read(settingsProvider.notifier)
-          .setPreferredThoughtLevel(levelValue);
-      if (!ref.mounted || _activeConn != conn) return false;
+      _draftManualThoughtLevel = levelValue;
       final nextConfigs = _applyLocalPreferencesToCatalog(
         state.transcript.configOptions.isNotEmpty
             ? state.transcript.configOptions
@@ -1811,11 +1897,11 @@ class ChatController extends Notifier<ChatState> {
     final ok = await setConfigOption(activeThoughtOpt.id, levelValue);
     if (!ref.mounted || _activeConn != conn) return false;
     if (ok) {
-      unawaited(
-        ref
-            .read(settingsProvider.notifier)
-            .setPreferredThoughtLevel(levelValue),
-      );
+      if (state.sessionId != null) {
+        unawaited(_saveSessionModelPref(sid, thoughtLevel: levelValue));
+      } else {
+        _draftManualThoughtLevel = levelValue;
+      }
     }
     return ok;
   }
@@ -2043,6 +2129,17 @@ class ChatController extends Notifier<ChatState> {
 
         myGen = _bumpTurnGen(sid);
         _speedTrackerOf(sid).reset();
+        if (_draftManualModelId != null || _draftManualThoughtLevel != null) {
+          unawaited(
+            _saveSessionModelPref(
+              sid,
+              modelId: _draftManualModelId,
+              thoughtLevel: _draftManualThoughtLevel,
+            ),
+          );
+          _draftManualModelId = null;
+          _draftManualThoughtLevel = null;
+        }
         if (capturedAgentMode != null) {
           _sessionModes[sid] = capturedAgentMode;
         }
