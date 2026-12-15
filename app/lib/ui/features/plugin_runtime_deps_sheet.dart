@@ -285,15 +285,15 @@ class _PluginRuntimeDepsSheetState
                       ref
                           .read(localRuntimeProvider.notifier)
                           .switchRuntimeMode(
-                            LocalRuntimeMode.appine,
-                            autoInstall: !runtime.appineInstalled,
+                            LocalRuntimeMode.droidspaces,
+                            autoInstall: false,
                             autoStartIfInstalled: true,
                           ),
                     );
-                    showBriefNotice(context, '正在切换至 Appine Debian 13 运行模式…');
+                    showBriefNotice(context, '正在切换至 Droidspaces 容器模式…');
                   },
                   icon: const Icon(AppIcons.engine, size: 16),
-                  label: const Text('切换至 Appine Debian 13'),
+                  label: const Text('切换至 Droidspaces 容器'),
                 ),
               ] else if (!containerReady) ...[
                 FilledButton.tonalIcon(
