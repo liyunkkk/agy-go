@@ -309,7 +309,9 @@ class _HomeShellState extends ConsumerState<HomeShell>
       child: AnnotatedRegion<SystemUiOverlayStyle>(
         value: dshSystemOverlay(Theme.of(context).brightness),
         child: AppBackdrop(
-          prismAurora: settings.prismAuroraEnabled,
+          prismAurora: ref.watch(
+            settingsProvider.select((s) => s.prismAuroraEnabled),
+          ),
           prismMode: hasMessages
               ? PrismAuroraMode.conversation
               : PrismAuroraMode.welcome,
