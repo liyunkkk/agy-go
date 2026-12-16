@@ -706,6 +706,14 @@ class AppearancePage extends ConsumerWidget {
           title: '玻璃材质与光学（Liquid Glass）',
           footer: Text(settings.glassStyle.description),
           children: [
+            SettingsSwitchTile(
+              icon: AppIcons.theme,
+              tint: SettingsHues.appearance,
+              title: '流动地平线动态背景',
+              subtitle: '主页底部的极光光晕与点阵波浪动画（关闭更省电流畅）',
+              value: settings.prismAuroraEnabled,
+              onChanged: (v) => unawaited(notifier.setPrismAuroraEnabled(v)),
+            ),
             SettingsSegmentTile<GlassMaterialStyle>(
               icon: AppIcons.edgeGlow,
               tint: SettingsHues.appearance,

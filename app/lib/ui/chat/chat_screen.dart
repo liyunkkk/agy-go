@@ -387,12 +387,9 @@ class _ChatScreenState extends ConsumerState<ChatScreen> {
     final connected = connAsync.value != null;
     final hasSession = chat.sessionId != null;
     final narrow = MediaQuery.sizeOf(context).width < 600;
-    final keyboardInset = MediaQuery.viewInsetsOf(context).bottom;
     final bottomPad = MediaQuery.paddingOf(context).bottom;
     final fallbackDock =
-        keyboardInset +
-        bottomPad +
-        ((chat.isBusy || chat.hasPlan) ? 142.0 : 122.0);
+        bottomPad + ((chat.isBusy || chat.hasPlan) ? 142.0 : 122.0);
     final dockReserve = _measuredDockHeight ?? fallbackDock;
     final petHeadroom = ref.watch(petHeadroomProvider);
 
@@ -409,23 +406,25 @@ class _ChatScreenState extends ConsumerState<ChatScreen> {
         children: [
           // Main scrolling message stream or empty state
           Positioned.fill(
-            child: NotificationListener<ScrollMetricsNotification>(
-              onNotification: _handleScrollMetricsNotification,
-              child: NotificationListener<ScrollNotification>(
-                onNotification: _handleScrollNotification,
-                child: ChatList(
-                  scrollController: _scrollController,
-                  bottomInset: dockReserve + petHeadroom,
-                  itemKeyFor: _keyForItem,
-                  highlightedItemId: _highlightedItemId,
-                  onPickSuggestion: (prompt) =>
-                      unawaited(_submitPrompt(prompt)),
-                  onEditDraft: (text) {
-                    _composerController.value = TextEditingValue(
-                      text: text,
-                      selection: TextSelection.collapsed(offset: text.length),
-                    );
-                  },
+            child: RepaintBoundary(
+              child: NotificationListener<ScrollMetricsNotification>(
+                onNotification: _handleScrollMetricsNotification,
+                child: NotificationListener<ScrollNotification>(
+                  onNotification: _handleScrollNotification,
+                  child: ChatList(
+                    scrollController: _scrollController,
+                    bottomInset: dockReserve + petHeadroom,
+                    itemKeyFor: _keyForItem,
+                    highlightedItemId: _highlightedItemId,
+                    onPickSuggestion: (prompt) =>
+                        unawaited(_submitPrompt(prompt)),
+                    onEditDraft: (text) {
+                      _composerController.value = TextEditingValue(
+                        text: text,
+                        selection: TextSelection.collapsed(offset: text.length),
+                      );
+                    },
+                  ),
                 ),
               ),
             ),
@@ -553,11 +552,14 @@ class _ChatScreenState extends ConsumerState<ChatScreen> {
                           child: BottomFade(height: bottomPad + 96),
                         ),
                       ),
-                      Padding(
-                        padding: EdgeInsets.only(
-                          bottom: keyboardInset > 0 ? keyboardInset : bottomPad,
-                        ),
-                        child: Column(
+                      Builder(
+                        builder: (ctx) {
+                          final kb = MediaQuery.viewInsetsOf(ctx).bottom;
+                          return Padding(
+                            padding: EdgeInsets.only(
+                              bottom: kb > 0 ? kb : bottomPad,
+                            ),
+                            child: Column(
                           mainAxisSize: MainAxisSize.min,
                           children: [
                             if (chat.error != null)
